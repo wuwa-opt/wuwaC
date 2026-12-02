@@ -1,4 +1,11 @@
-import type { MotionBonusKind, SkillKind, StatKey } from './schema.ts';
+import {
+  CHAIN_TEAM_PRESETS,
+  type ChainPresetMod,
+  type ChainTeamPreset,
+} from './chainTeamPresets.ts';
+import type { MotionBonusKind, SkillKind } from './schema.ts';
+
+export { CHAIN_TEAM_PRESETS, type ChainPresetMod, type ChainTeamPreset };
 
 /**
  * Curated Resonance Chain transcription catalog.
@@ -36,11 +43,6 @@ import type { MotionBonusKind, SkillKind, StatKey } from './schema.ts';
  * wave by wave; never list a character with unaccounted ranks.
  */
 
-export interface ChainPresetMod {
-  stat: StatKey;
-  value: number;
-}
-
 interface ChainPresetBase {
   characterId: string;
   rank: 1 | 2 | 3 | 4 | 5 | 6;
@@ -73,15 +75,6 @@ export interface ChainMotionPreset extends ChainPresetBase {
   assumption?: string;
 }
 
-export interface ChainTeamPreset extends ChainPresetBase {
-  scope: 'team';
-  label: string;
-  mods: ChainPresetMod[];
-  assumption?: string;
-  /** Quoted buff length in seconds (resolveTeamBuffs defaults the start to t=0). */
-  windowSeconds?: number;
-}
-
 export interface ChainNotePreset extends ChainPresetBase {
   scope: 'note';
   reason: string;
@@ -112,7 +105,7 @@ export const CHAIN_COVERAGE: string[] = [
   'suisui', 'qingxiao', 'jingran', 'hsin', 'suoming',
 ];
 
-export const CHAIN_PRESETS: ChainPreset[] = [
+export const CHAIN_COMBAT_PRESETS: Exclude<ChainPreset, ChainTeamPreset>[] = [
   // --- Yangyang (Aero) ------------------------------------------------------
   {
     scope: 'sheet',
@@ -155,15 +148,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 6,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: 'Full uptime on the 20s team ATK window after Feather Release (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'yangyang',
-    rank: 6,
-    label: 'Yangyang S6 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '20s window after Feather Release; teammates part.',
   },
 
   // --- Chixia (Fusion) ------------------------------------------------------
@@ -208,15 +192,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:basic', value: 0.25 }],
     assumption: 'Full uptime on the 15s window after Boom Boom (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'chixia',
-    rank: 6,
-    label: 'Chixia S6 (team Basic DMG)',
-    windowSeconds: 15,
-    mods: [{ stat: 'dmgBonus:basic', value: 0.25 }],
-    assumption: '15s window after Boom Boom; teammates part.',
-  },
 
   // --- Jiyan (Aero) ---------------------------------------------------------
   {
@@ -248,15 +223,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'dmgBonus:heavy', value: 0.25 }],
     assumption: 'Full uptime on the 30s window after Liberation (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'jiyan',
-    rank: 4,
-    label: 'Jiyan S4 (team Heavy DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:heavy', value: 0.25 }],
-    assumption: '30s window after Liberation; teammates part.',
   },
   {
     scope: 'sheet',
@@ -322,15 +288,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: 'Full uptime on the 30s team window after Intro (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'zani',
-    rank: 4,
-    label: 'Zani S4 (team ATK)',
-    windowSeconds: 30,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '30s window after Intro; teammates part.',
   },
   {
     scope: 'note',
@@ -1082,15 +1039,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'amplify', value: 0.2 }],
     assumption: 'After a team Tune Break (20s window, unstackable; wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'luuk-herssen',
-    rank: 4,
-    label: 'Luuk Herssen S4 (team DMG)',
-    windowSeconds: 20,
-    mods: [{ stat: 'amplify', value: 0.2 }],
-    assumption: '20s window after a team Tune Break (unstackable); teammates part.',
   },
   {
     scope: 'motion',
@@ -1946,22 +1894,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     ],
     assumption: 'Full uptime on the 20s window after a team status inflict (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'cartethyia',
-    rank: 4,
-    label: 'Cartethyia S4 (team all-attribute DMG)',
-    windowSeconds: 20,
-    mods: [
-      { stat: 'dmgBonus:Glacio', value: 0.2 },
-      { stat: 'dmgBonus:Fusion', value: 0.2 },
-      { stat: 'dmgBonus:Electro', value: 0.2 },
-      { stat: 'dmgBonus:Aero', value: 0.2 },
-      { stat: 'dmgBonus:Spectro', value: 0.2 },
-      { stat: 'dmgBonus:Havoc', value: 0.2 },
-    ],
-    assumption: 'After any team Resonator inflicts a Negative Status, 20s window; teammates part.',
-  },
 
   // --- Changli --------------------------------------------------------------
   {
@@ -2289,15 +2221,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     characterId: 'lynae',
     rank: 2,
     mods: [{ stat: 'amplify', value: 0.25 }],
-  },
-  {
-    scope: 'team',
-    characterId: 'lynae',
-    rank: 2,
-    label: 'Lynae S2 (team all-DMG amp)',
-    windowSeconds: 14,
-    mods: [{ stat: 'amplify', value: 0.25 }],
-    assumption: 'Outro additionally grants the incoming Resonator 25% All DMG Amp for 14s; teammates part.',
   },
   {
     scope: 'sheet',
@@ -2703,15 +2626,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'defPct', value: 0.32 }],
     assumption: '3s window near Thunder Wedge (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'yuanwu',
-    rank: 6,
-    label: 'Yuanwu S6 (team DEF)',
-    windowSeconds: 3,
-    mods: [{ stat: 'defPct', value: 0.32 }],
-    assumption: '3s window near Thunder Wedge; teammates part.',
-  },
 
   // --- Youhu ----------------------------------------------------------------
   {
@@ -2839,15 +2753,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     assumption: '24s window after Blooms / Liberation / Outro (wearer-total: wielder part).',
   },
   {
-    scope: 'team',
-    characterId: 'verina',
-    rank: 4,
-    label: 'Verina S4 (team Spectro DMG)',
-    windowSeconds: 24,
-    mods: [{ stat: 'dmgBonus:Spectro', value: 0.15 }],
-    assumption: '24s window after Blooms / Liberation / Outro; teammates part.',
-  },
-  {
     scope: 'sheet',
     characterId: 'verina',
     rank: 5,
@@ -2871,15 +2776,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '2 stacks (max), 20s window after detonation (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'sanhua',
-    rank: 6,
-    label: 'Sanhua S6 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '2 stacks (max), 20s window after detonation; teammates part.',
-  },
 
   // --- Baizhi ---------------------------------------------------------------
   {
@@ -2895,15 +2791,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:Glacio', value: 0.12 }],
     assumption: "20s window after Euphonia pickup; 'nearby' read as including the wielder (wearer-total: wielder part).",
   },
-  {
-    scope: 'team',
-    characterId: 'baizhi',
-    rank: 6,
-    label: 'Baizhi S6 (team Glacio DMG)',
-    windowSeconds: 20,
-    mods: [{ stat: 'dmgBonus:Glacio', value: 0.12 }],
-    assumption: '20s window after Euphonia pickup; teammates part.',
-  },
 
   // --- Encore ---------------------------------------------------------------
   {
@@ -2912,15 +2799,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'dmgBonus:Fusion', value: 0.2 }],
     assumption: '30s window after Cosmos Rupture (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'encore',
-    rank: 4,
-    label: 'Encore S4 (team Fusion DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:Fusion', value: 0.2 }],
-    assumption: '30s window after Cosmos Rupture; teammates part.',
   },
 
   // --- Danjin ---------------------------------------------------------------
@@ -2931,15 +2809,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '20s window after Chaoscleave (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'danjin',
-    rank: 6,
-    label: 'Danjin S6 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '20s window after Chaoscleave; teammates part.',
-  },
 
   // --- Mortefi --------------------------------------------------------------
   {
@@ -2948,15 +2817,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 6,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '20s window after Liberation (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'mortefi',
-    rank: 6,
-    label: 'Mortefi S6 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '20s window after Liberation; teammates part.',
   },
 
   // --- Camellya -------------------------------------------------------------
@@ -2967,15 +2827,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:basic', value: 0.25 }],
     assumption: '30s window after Everblooming (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'camellya',
-    rank: 4,
-    label: 'Camellya S4 (team Basic DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:basic', value: 0.25 }],
-    assumption: '30s window after Everblooming; teammates part.',
-  },
 
   // --- Calcharo -------------------------------------------------------------
   {
@@ -2984,15 +2835,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'dmgBonus:Electro', value: 0.2 }],
     assumption: '30s window after Outro (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'calcharo',
-    rank: 4,
-    label: 'Calcharo S4 (team Electro DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:Electro', value: 0.2 }],
-    assumption: '30s window after Outro; teammates part.',
   },
 
   // --- Yinlin ---------------------------------------------------------------
@@ -3003,15 +2845,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '12s window after Judgment Strike hits (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'yinlin',
-    rank: 4,
-    label: 'Yinlin S4 (team ATK)',
-    windowSeconds: 12,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '12s window after Judgment Strike hits; teammates part.',
-  },
 
   // --- Lingyang -------------------------------------------------------------
   {
@@ -3020,15 +2853,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'dmgBonus:Glacio', value: 0.2 }],
     assumption: '30s window after Outro (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'lingyang',
-    rank: 4,
-    label: 'Lingyang S4 (team Glacio DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:Glacio', value: 0.2 }],
-    assumption: '30s window after Outro; teammates part.',
   },
 
   // --- Jinhsi ---------------------------------------------------------------
@@ -3054,15 +2878,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:liberation', value: 0.25 }],
     assumption: '30s window after Liberation (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'xiangli-yao',
-    rank: 4,
-    label: 'Xiangli Yao S4 (team Liberation DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:liberation', value: 0.25 }],
-    assumption: '30s window after Liberation; teammates part.',
-  },
 
   // --- Changli --------------------------------------------------------------
   {
@@ -3071,15 +2886,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '30s window after Intro (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'changli',
-    rank: 4,
-    label: 'Changli S4 (team ATK)',
-    windowSeconds: 30,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '30s window after Intro; teammates part.',
   },
 
   // --- Zhezhi ---------------------------------------------------------------
@@ -3090,15 +2896,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '30s window after Liberation (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'zhezhi',
-    rank: 4,
-    label: 'Zhezhi S4 (team ATK)',
-    windowSeconds: 30,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '30s window after Liberation; teammates part.',
-  },
 
   // --- Lumi -----------------------------------------------------------------
   {
@@ -3107,15 +2904,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 6,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '20s window after Liberation (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'lumi',
-    rank: 6,
-    label: 'Lumi S6 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '20s window after Liberation; teammates part.',
   },
 
   // --- Shorekeeper ----------------------------------------------------------
@@ -3126,14 +2914,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.4 }],
     assumption: "While Outer Stellarealm is active; 'nearby' read as including the wielder (wearer-total: wielder part).",
   },
-  {
-    scope: 'team',
-    characterId: 'shorekeeper',
-    rank: 2,
-    label: 'Shorekeeper S2 (team ATK)',
-    mods: [{ stat: 'atkPct', value: 0.4 }],
-    assumption: 'While Outer Stellarealm is active; teammates part.',
-  },
 
   // --- Roccia ---------------------------------------------------------------
   {
@@ -3143,15 +2923,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:Havoc', value: 0.4 }],
     assumption: '3 stacks + max-stack bonus (full stacks), 30s window (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'roccia',
-    rank: 2,
-    label: 'Roccia S2 (team Havoc DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:Havoc', value: 0.4 }],
-    assumption: '3 stacks + max-stack bonus (full stacks), 30s window; teammates part.',
-  },
 
   // --- Carlotta -------------------------------------------------------------
   {
@@ -3160,15 +2931,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'dmgBonus:skill', value: 0.25 }],
     assumption: '30s window after Heavy Attacks (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'carlotta',
-    rank: 4,
-    label: 'Carlotta S4 (team Skill DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:skill', value: 0.25 }],
-    assumption: '30s window after Heavy Attacks; teammates part.',
   },
 
   // --- Brant ----------------------------------------------------------------
@@ -3187,14 +2949,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:Aero', value: 0.4 }],
     assumption: "During Liberation Singer's Triple Cadenza (wearer-total: wielder part).",
   },
-  {
-    scope: 'team',
-    characterId: 'ciaccona',
-    rank: 2,
-    label: 'Ciaccona S2 (team Aero DMG)',
-    mods: [{ stat: 'dmgBonus:Aero', value: 0.4 }],
-    assumption: "During Liberation Singer's Triple Cadenza; teammates part.",
-  },
 
   // --- Lupa -----------------------------------------------------------------
   {
@@ -3203,15 +2957,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 2,
     mods: [{ stat: 'dmgBonus:Fusion', value: 0.4 }],
     assumption: '2 stacks (max), 30s window after Liberation / heavies (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'lupa',
-    rank: 2,
-    label: 'Lupa S2 (team Fusion DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'dmgBonus:Fusion', value: 0.4 }],
-    assumption: '2 stacks (max), 30s window after Liberation / heavies; teammates part.',
   },
 
   // --- Phrolova -------------------------------------------------------------
@@ -3243,15 +2988,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '30s window after Intro (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'augusta',
-    rank: 4,
-    label: 'Augusta S4 (team ATK)',
-    windowSeconds: 30,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '30s window after Intro; teammates part.',
-  },
 
   // --- Iuno -----------------------------------------------------------------
   {
@@ -3260,14 +2996,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 2,
     mods: [{ stat: 'amplify', value: 0.4 }],
     assumption: '10 Blessing of the Wan Light stacks (gate-met; wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'iuno',
-    rank: 2,
-    label: 'Iuno S2 (team all-DMG amp)',
-    mods: [{ stat: 'amplify', value: 0.4 }],
-    assumption: '10 Blessing of the Wan Light stacks (gate-met); teammates part.',
   },
   {
     scope: 'note',
@@ -3289,14 +3017,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 6,
     mods: [{ stat: 'dmgBonus:skill', value: 0.5 }],
     assumption: "In Thunder Spell state; 'active Resonator' read as the wielder when on-field (calculator scores on-field).",
-  },
-  {
-    scope: 'team',
-    characterId: 'buling',
-    rank: 6,
-    label: 'Buling S6 (active Resonator Skill DMG)',
-    mods: [{ stat: 'dmgBonus:skill', value: 0.5 }],
-    assumption: 'In Thunder Spell state; active-resonator part.',
   },
 
   // --- Galbrena -------------------------------------------------------------
@@ -3323,15 +3043,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
   },
 
   // --- Phoebe ---------------------------------------------------------------
-  {
-    scope: 'team',
-    characterId: 'phoebe',
-    rank: 2,
-    label: 'Phoebe S2 (Silent Prayer Frazzle amp)',
-    windowSeconds: 30,
-    mods: [{ stat: 'negativeStatusAmplify', value: 1.2 }],
-    assumption: 'Confession state; stacks with the base Phoebe Outro team buff (total 220%). Teammates part.',
-  },
 
   // --- Qiuyuan --------------------------------------------------------------
   {
@@ -3341,14 +3052,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'dmgBonus:echo', value: 0.3 }],
     assumption: "While Bamboo's Shade lasts; 'nearby' read as including the wielder (wearer-total: wielder part).",
   },
-  {
-    scope: 'team',
-    characterId: 'qiuyuan',
-    rank: 2,
-    label: 'Qiuyuan S2 (team Echo amp)',
-    mods: [{ stat: 'dmgBonus:echo', value: 0.3 }],
-    assumption: "While Bamboo's Shade lasts; stacks with the base Bamboo's Shade team entry (+30%); teammates part.",
-  },
 
   // --- Mornye ---------------------------------------------------------------
   {
@@ -3357,14 +3060,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 2,
     mods: [{ stat: 'critDmg', value: 0.32 }],
     assumption: 'Target has Interfered Marker (gate-met); 260% Energy Regen scaling maxed (0.2% per 1% over 100%; wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'mornye',
-    rank: 2,
-    label: 'Mornye S2 (team Crit DMG)',
-    mods: [{ stat: 'critDmg', value: 0.32 }],
-    assumption: 'Target has Interfered Marker (gate-met); 260% Energy Regen scaling maxed; teammates part. Excludes the +20% Off-Tune Buildup rider (no bucket).',
   },
 
   // --- Aemeath --------------------------------------------------------------
@@ -3396,15 +3091,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '20s window after Echo Skill (wearer-total: wielder part).',
   },
-  {
-    scope: 'team',
-    characterId: 'sigrika',
-    rank: 4,
-    label: 'Sigrika S4 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '20s window after Echo Skill; teammates part.',
-  },
 
   // --- Rebecca --------------------------------------------------------------
   {
@@ -3426,15 +3112,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 2,
     mods: [{ stat: 'amplify', value: 0.15 }],
     assumption: 'After inflicting Hack - Shifting, 30s window (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'rebecca',
-    rank: 2,
-    label: 'Rebecca S2 (team all-DMG amp)',
-    windowSeconds: 30,
-    mods: [{ stat: 'amplify', value: 0.15 }],
-    assumption: 'After inflicting Hack - Shifting, 30s window; teammates part.',
   },
 
   // --- Lucilla --------------------------------------------------------------
@@ -3468,15 +3145,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'amplify', value: 0.2 }],
     assumption: "30s window after skill; 'nearby' read as including the wielder (wearer-total: wielder part).",
   },
-  {
-    scope: 'team',
-    characterId: 'hiyuki',
-    rank: 4,
-    label: 'Hiyuki S4 (team DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'amplify', value: 0.2 }],
-    assumption: '30s window after skill; teammates part.',
-  },
 
   // --- Yangyang: Xuanling ---------------------------------------------------
   {
@@ -3485,15 +3153,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '20s window after Intro / Sword Stances (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'yangyang-xuanling',
-    rank: 4,
-    label: 'Xuanling S4 (team ATK)',
-    windowSeconds: 20,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '20s window after Intro / Sword Stances; teammates part.',
   },
 
   // --- Suisui ---------------------------------------------------------------
@@ -3504,15 +3163,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     mods: [{ stat: 'critDmg', value: 0.5 }],
     assumption: "In Ceaseless Landscape after a status action, 30s window; 'nearby' read as including the wielder (wearer-total: wielder part).",
   },
-  {
-    scope: 'team',
-    characterId: 'suisui',
-    rank: 2,
-    label: 'Suisui S2 (team Crit DMG)',
-    windowSeconds: 30,
-    mods: [{ stat: 'critDmg', value: 0.5 }],
-    assumption: 'In Ceaseless Landscape after a status action, 30s window; teammates part.',
-  },
 
   // --- Qingxiao -------------------------------------------------------------
   {
@@ -3521,15 +3171,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     rank: 4,
     mods: [{ stat: 'atkPct', value: 0.2 }],
     assumption: '8s window after inflicting Tune Strain - Shifting (wearer-total: wielder part).',
-  },
-  {
-    scope: 'team',
-    characterId: 'qingxiao',
-    rank: 4,
-    label: 'Qingxiao S4 (team ATK)',
-    windowSeconds: 8,
-    mods: [{ stat: 'atkPct', value: 0.2 }],
-    assumption: '8s window after inflicting Tune Strain - Shifting; teammates part.',
   },
 
   // --- Jingran --------------------------------------------------------------
@@ -4157,22 +3798,6 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     assumption: 'Flare/Rage infliction, Unison gain, or Unison Response trigger (gate-met); wielder part.',
   },
   {
-    scope: 'team',
-    characterId: 'hsin',
-    rank: 4,
-    label: 'Hsin S4 (team all-attribute DMG)',
-    windowSeconds: 30,
-    mods: [
-      { stat: 'dmgBonus:Glacio', value: 0.2 },
-      { stat: 'dmgBonus:Fusion', value: 0.2 },
-      { stat: 'dmgBonus:Electro', value: 0.2 },
-      { stat: 'dmgBonus:Aero', value: 0.2 },
-      { stat: 'dmgBonus:Spectro', value: 0.2 },
-      { stat: 'dmgBonus:Havoc', value: 0.2 },
-    ],
-    assumption: 'Flare/Rage infliction, Unison gain, or Unison Response trigger (gate-met); teammates part.',
-  },
-  {
     scope: 'note',
     characterId: 'hsin',
     rank: 5,
@@ -4252,3 +3877,9 @@ export const CHAIN_PRESETS: ChainPreset[] = [
     assumption: 'Base + Hold rows; Boon +50% effect rider is a manual amplify buff (no Boon catalog entry); Seal Master Crit DMG +200% (300% total) is a manual buff.',
   },
 ];
+
+/** Full catalog (combat + team). Pure factory so workers importing `CHAIN_COMBAT_PRESETS` drop team entries. */
+export const CHAIN_PRESETS: ChainPreset[] = /* @__PURE__ */ (() => [
+  ...CHAIN_COMBAT_PRESETS,
+  ...CHAIN_TEAM_PRESETS,
+])();

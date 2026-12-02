@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadBundledSnapshot } from '../data/index.ts';
+import { presetsForCharacter, presetToBlocks } from '../data/rotationPresets.ts';
 import type { OwnedEcho, RosterEntry, StatKey } from '../data/schema.ts';
 import { standardMob } from '../domain/damage.ts';
 import type { ObjectiveSpec } from '../domain/objectives.ts';
@@ -180,19 +181,27 @@ describe('dominance pruning soundness (seeded property)', () => {
       forteLevel: 10,
       crit: 'expected',
     };
+    const rotationDpr: ObjectiveSpec = {
+      kind: 'rotation-dpr',
+      blocks: presetToBlocks(presetsForCharacter('jiyan')[0]),
+      buffs: [],
+      globalBuffIds: [],
+      crit: 'expected',
+    };
     // Coarse values make dominance (and ties) common.
-    const damageStats: StatKey[] = ['atk', 'atkPct', 'critRate', 'critDmg', 'dmgBonus:Aero', 'dmgBonus:liberation'];
+    const damageStats: StatKey[] = ['atk', 'atkPct', 'critRate', 'critDmg', 'dmgBonus:Aero', 'dmgBonus:heavy', 'hp', 'def'];
     const statValue = (stat: StatKey): number =>
-      stat === 'atk' ? int(0, 4) * 20 : int(0, 3) * 0.05;
+      stat === 'atk' || stat === 'hp' || stat === 'def' ? int(0, 4) * 20 : int(0, 3) * 0.05;
 
     let trials = 0;
     const prunedByBudget = { 10: 0, 12: 0 };
     let prunedWithResults = 0;
+    let rotationPruned = 0;
     for (const costBudget of [10, 12] as const) {
       for (const lockMode of ['none', 'five', 'twoPlusTwo'] as const) {
-        for (let rep = 0; rep < 14; rep += 1) {
+        for (let rep = 0; rep < 15; rep += 1) {
           const sets = SET_IDS.slice(0, int(2, 3));
-          const objective = rep % 2 === 0 ? maxFlatAtk : expectedDamage;
+          const objective = rep % 3 === 0 ? maxFlatAtk : rep % 3 === 1 ? expectedDamage : rotationDpr;
           const topN = pick([1, 1, 1, 2, 3, 5]);
           const size = int(10, 14);
           const echoes: OwnedEcho[] = [];
@@ -228,15 +237,17 @@ describe('dominance pruning soundness (seeded property)', () => {
           expect(pruned.builds.map((b) => b.score), context).toEqual(unpruned.builds.map((b) => b.score));
           trials += 1;
           prunedByBudget[costBudget] += pruned.prunedEchoes.length;
+          if (objective.kind === 'rotation-dpr') rotationPruned += pruned.prunedEchoes.length;
           if (pruned.prunedEchoes.length > 0 && unpruned.builds.length > 0) prunedWithResults += 1;
         }
       }
     }
-    expect(trials).toBe(84);
+    expect(trials).toBe(90);
     // The property is only meaningful if pruning actually fires, at both
     // budgets, on searches that have results to compare.
     expect(prunedByBudget[10]).toBeGreaterThan(0);
     expect(prunedByBudget[12]).toBeGreaterThan(0);
+    expect(rotationPruned).toBeGreaterThan(0);
     expect(prunedWithResults).toBeGreaterThanOrEqual(10);
   });
 });

@@ -125,7 +125,7 @@ function droppedBy(build: Build, pool: OwnedEcho[], characters: readonly Charact
   } catch {
     return null; // e.g. the objective's skill is gone from the snapshot
   }
-  const options = { costBudget: 12, topN: 1, isMainCarrier: inputs.isMainCarrier };
+  const options = { costBudget: 12, topN: 1, isMainCarrier: inputs.isMainCarrier, polarityOf: inputs.polarityOf };
   const whole = new Set(pruneDominated(pool, inputs.relevantStats, options).pruned);
   const own = selectCandidates(pool, build.characterId, { excludeEquippedElsewhere: true });
   return new Set(pruneDominated(own, inputs.relevantStats, options).pruned.filter((id) => whole.has(id)));

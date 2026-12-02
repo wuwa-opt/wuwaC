@@ -261,6 +261,19 @@ describe('runAllocation', () => {
       expect(members[0].baseline).not.toBeNull();
       expect(members[0].pool).toBe(7);
     });
+
+    it('runs 5-Echo baselines and tiny pools inline with default runOptimization (no Worker needed)', async () => {
+      const equipped = atkRanked.slice(0, 5).map((e) => ({ ...e, equippedTo: 'jiyan' }));
+      const tiny = [...equipped, ...atkRanked.slice(5, 8)]; // 8 echoes total
+      const { members } = await runAllocation({
+        members: [member('jiyan', 'atk')],
+        echoes: tiny,
+        minLevel: 0,
+        dataStamp: 'test',
+      });
+      expect(members[0].baseline?.echoIds).toEqual(['x1', 'x2', 'x3', 'x4', 'x5']);
+      expect(members[0].best?.echoIds).toEqual(['x4', 'x5', 'x6', 'x7', 'x8']);
+    });
   });
 
   describe('minimum stats (the source build\'s)', () => {

@@ -10,6 +10,7 @@ import {
   costPatterns,
   mergeShardResults,
   searchExhaustive,
+  searchExhaustiveAsync,
   searchReference,
   selectCandidates,
   type OptimizeRequest,
@@ -809,6 +810,124 @@ describe('exact search equivalence with the brute-force reference', () => {
     const reference = searchReference(subject, request);
     expect(observable(fast, true)).toEqual(observable(reference, true));
     expect(fast.scored).toBeLessThan(fast.evaluated / 4);
+  });
+
+  it('matches the reference when shards share improving thresholds via searchExhaustiveAsync (incl. exact ties)', async () => {
+    const rand = rng(20261202);
+    let broadcasts = 0;
+    for (let trial = 0; trial < 12; trial += 1) {
+      const inventory = randomInventory(rand, 10 + Math.floor(rand() * 6));
+      const request = randomRequest(rand);
+      const subject: SearchData = { ...data, echoes: inventory, sonataSets: allSets };
+      const reference = searchReference(subject, request);
+
+      let shared = -Infinity;
+      const shards = await Promise.all(
+        [0, 1, 2, 3].map((index) =>
+          searchExhaustiveAsync(
+            subject,
+            request,
+            undefined,
+            { index, count: 4 },
+            {
+              getExternalThreshold: () => shared,
+              onThreshold: (t) => {
+                if (t > shared) {
+                  shared = t;
+                  broadcasts += 1;
+                }
+              },
+            },
+            0, // yield every step to maximize cross-shard threshold interleaving
+          ),
+        ),
+      );
+      const merged = mergeShardResults(subject, request.topN, shards);
+      expect(merged.builds, `trial ${trial}`).toEqual(reference.builds);
+    }
+    expect(broadcasts).toBeGreaterThan(0);
+
+    // Explicit tie-breaking: every combo scores identical flat ATK 50, so a
+    // sibling threshold of 50 must NEVER cut ties with earlier lexicographic keys.
+    const tiedEchoes = Array.from({ length: 8 }, (_, i) => mkEcho(`t${i}`, { main: ['atk', 10], cost: 1 }));
+    const tiedData: SearchData = { ...data, echoes: tiedEchoes, sonataSets: [] };
+    const tiedReq: OptimizeRequest = {
+      costBudget: 12,
+      sonataLock: { mode: 'none' },
+      objective: { kind: 'max-stat', stat: 'atk' },
+      topN: 3,
+      prune: false,
+    };
+    const tiedRef = searchReference(tiedData, tiedReq);
+    const tiedShards = [0, 1, 2, 3].map((index) =>
+      searchExhaustive(tiedData, tiedReq, undefined, { index, count: 4 }, { getExternalThreshold: () => 50 }),
+    );
+    expect(mergeShardResults(tiedData, tiedReq.topN, tiedShards).builds).toEqual(tiedRef.builds);
+  });
+
+  it('preserves exactness and branch-and-bound with signed negative resistancePenetration (RES shred)', () => {
+    // Synthetic Sonata set with signed RES shred (-5% at 2pc, -15% at 5pc) plus
+    // echoes carrying negative resistancePenetration: lower values raise damage.
+    const shredSet = {
+      id: 'shred-set',
+      name: 'Shred Set',
+      bonuses: [
+        { pieceCount: 2, effect: { kind: 'stat' as const, stat: 'resistancePenetration' as const, value: -0.05 } },
+        { pieceCount: 5, effect: { kind: 'stat' as const, stat: 'resistancePenetration' as const, value: -0.15 } },
+      ],
+      source: snapshot.sonataSets[0].source,
+    };
+    const rand = rng(20261205);
+    const inv: OwnedEcho[] = Array.from({ length: 14 }, (_, i) => {
+      const cost = ([4, 3, 3, 1, 1] as const)[i % 5];
+      const subs: [StatKey, number][] = [
+        ['atkPct', 0.05 + rand() * 0.15],
+        ['critRate', 0.03 + rand() * 0.08],
+      ];
+      if (i % 3 === 0) subs.push(['resistancePenetration', -(0.02 + Math.floor(rand() * 5) * 0.02)]);
+      return mkEcho(`rp${i}`, {
+        main: [i % 2 === 0 ? 'atkPct' : 'critDmg', 0.2 + rand() * 0.2],
+        subs,
+        cost,
+        sonata: i % 2 === 0 ? 'shred-set' : 'sierra-gale',
+      });
+    });
+    const subject: SearchData = {
+      ...data,
+      echoes: inv,
+      sonataSets: [...sonataSets, shredSet],
+    };
+    const damageReq: OptimizeRequest = {
+      costBudget: 12,
+      sonataLock: { mode: 'none' },
+      objective: {
+        kind: 'expected-damage',
+        skillId: liberation.id,
+        motionName: 'Lance of Qingloong Stage 1 DMG',
+        forteLevel: 10,
+        crit: 'expected',
+      },
+      topN: 5,
+    };
+    const fast = searchExhaustive(subject, damageReq);
+    const reference = searchReference(subject, damageReq);
+    expect(observable(fast, true)).toEqual(observable(reference, true));
+    // Bounds stayed active despite negative resistancePenetration gains.
+    expect(fast.scored).toBeLessThan(fast.evaluated);
+    // Pruning did not alter top-N scores vs prune: false.
+    const unpruned = searchExhaustive(subject, { ...damageReq, prune: false });
+    expect(fast.builds.map((b) => b.score)).toEqual(unpruned.builds.map((b) => b.score));
+
+    // max-stat on resistancePenetration uses +1 polarity (higher wins).
+    const maxPenReq: OptimizeRequest = {
+      costBudget: 12,
+      sonataLock: { mode: 'none' },
+      objective: { kind: 'max-stat', stat: 'resistancePenetration' },
+      topN: 3,
+    };
+    expect(observable(searchExhaustive(subject, maxPenReq), true)).toEqual(
+      observable(searchReference(subject, maxPenReq), true),
+    );
   });
 });
 

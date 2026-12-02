@@ -2,6 +2,7 @@
 // schema below is built (CSP has no 'unsafe-eval'; see zodConfig.ts).
 import './zodConfig.ts';
 import { z } from 'zod';
+import { ATTRIBUTES, STAT_KEYS } from './constants.ts';
 
 /**
  * Data layer: canonical shapes for game data and user data.
@@ -22,14 +23,7 @@ const slug = z
   .string()
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a URL-safe slug');
 
-export const attributeSchema = z.enum([
-  'Glacio',
-  'Fusion',
-  'Electro',
-  'Aero',
-  'Spectro',
-  'Havoc',
-]);
+export const attributeSchema = z.enum(ATTRIBUTES);
 export type Attribute = z.infer<typeof attributeSchema>;
 
 export const weaponTypeSchema = z.enum([
@@ -65,66 +59,23 @@ export type SkillKind = z.infer<typeof skillKindSchema>;
  * Every aggregatable stat. Flat record keys — aggregation is pure addition,
  * except `amplify` which the domain layer applies as a separate
  * multiplicative stage (reference doc §6).
+ *
+ * Key meanings (canonical tuple in `constants.ts`):
+ * - `dmgBonus:coordinated`: Coordinated Attack DMG Bonus. Joins `AllDmgBonus`
+ *   additively, ONLY for hits flagged as coordinated attacks (registry in
+ *   `domain/characterMods.ts` — Decision 3, reference doc §6 note). Never
+ *   merge with `dmgBonus:echo`.
+ * - `negativeStatusAmplify`: Amplification for Negative Status damage only.
+ * - `tuneBreakBoost`: Tune Break Boost points (3.x, raw points, +0.12% total
+ *   DMG per point per Tune Strain stack).
+ * - `defIgnore` / `defReduction`: Attacker-side DEF ignore (ratio) and flat
+ *   DEF reduction (pre-ratio).
+ * - `resistancePenetration`: SIGNED (`resTotal = base + penetration`, doc §6):
+ *   penetration is positive, RES shred is NEGATIVE (pinned by shred-sign test
+ *   in `damage.test.ts`). Element-agnostic by design.
+ * - `specialBase` / `specialBonus`: Unused by every live kit today (doc §6).
  */
-export const statKeySchema = z.enum([
-  'hp',
-  'hpPct',
-  'atk',
-  'atkPct',
-  'def',
-  'defPct',
-  'critRate',
-  'critDmg',
-  'energyRegen',
-  'healingBonus',
-  'dmgBonus:Glacio',
-  'dmgBonus:Fusion',
-  'dmgBonus:Electro',
-  'dmgBonus:Aero',
-  'dmgBonus:Spectro',
-  'dmgBonus:Havoc',
-  'dmgBonus:basic',
-  'dmgBonus:heavy',
-  'dmgBonus:skill',
-  'dmgBonus:liberation',
-  'dmgBonus:intro',
-  'dmgBonus:outro',
-  'dmgBonus:echo',
-  /**
-   * Coordinated Attack DMG Bonus. Joins `AllDmgBonus` additively, but ONLY
-   * for hits flagged as coordinated attacks (registry in
-   * domain/characterMods.ts — Decision 3, reference doc §6 note). A
-   * coordinated attack is not an Echo skill: never merge with
-   * `dmgBonus:echo`.
-   */
-  'dmgBonus:coordinated',
-  'amplify',
-  /** Amplification that applies to Negative Status damage only. */
-  'negativeStatusAmplify',
-  /**
-   * Tune Break Boost points (3.x). Raw points, not percent — Tune Strain
-   * grants +0.12% total DMG per point per stack. No mapped echo/weapon
-   * source in the snapshot yet; set via manual buffs.
-   */
-  'tuneBreakBoost',
-  /** Attacker-side DEF ignore (ratio) and flat DEF reduction (pre-ratio). */
-  'defIgnore',
-  'defReduction',
-  /**
-   * Attacker-side resistance penetration, SIGNED. `computeDamage` adds
-   * this to the enemy base (`resTotal = base + penetration`, reference
-   * doc §6), so penetration is positive and RES shred is NEGATIVE —
-   * shred lowers effective resistance by exactly its magnitude. Pinned
-   * by the shred-sign test in damage.test.ts: flipping the sign inverts
-   * the proven damage ratio. Element-agnostic by design — element-gated
-   * kit shred (Phoebe Spectro, Woodland Aria Aero, Suisui Havoc) is
-   * transcribed here with its gate disclosed in the assumption.
-   */
-  'resistancePenetration',
-  /** Unused by every live kit today; modeled for completeness (doc §6). */
-  'specialBase',
-  'specialBonus',
-]);
+export const statKeySchema = z.enum(STAT_KEYS);
 export type StatKey = z.infer<typeof statKeySchema>;
 
 /**

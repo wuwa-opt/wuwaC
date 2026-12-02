@@ -1,7 +1,12 @@
 import type { Attribute, CharacterData, CharacterSkill, OwnedEcho, SkillKind, StatKey } from '../data/schema.ts';
+import { camellyaOutroTwiningSpec } from '../domain/camellya.ts';
+import { isCoordinatedMotion } from '../domain/characterMods.ts';
+import { hsinOutroSpec } from '../domain/hsin.ts';
+import { jiyanOutroLanceSpec } from '../domain/jiyan.ts';
 import type { ObjectiveSpec } from '../domain/objectives.ts';
 import { resolveObjectiveSkill } from '../domain/objectives.ts';
 import { hasMainEchoBonus } from '../domain/stats.ts';
+import { xiangliyaoOutroChainRuleSpec } from '../domain/xiangliyao.ts';
 
 /**
  * Optimizer layer: dominance pruning (reference doc §7, step 2).
@@ -18,11 +23,20 @@ import { hasMainEchoBonus } from '../domain/stats.ts';
  * Pure functions.
  */
 
+const ALL_ACTION_BUCKETS = ['basic', 'heavy', 'skill', 'liberation', 'intro', 'outro', 'echo'] as const;
+const FORTE_FALLBACK_BUCKETS = ['basic', 'heavy', 'skill', 'liberation', 'intro'] as const;
+
 /**
  * Stats that can move the needle for an objective. `kind` is the motion's
  * own bonus bucket (DamageList.Type), not the parent skill kind; `scaling`
  * selects which ability-stat family matters. Unknown/`forte` buckets
  * conservatively include every action bucket — weaker pruning, never wrong.
+ *
+ * When `character` is supplied for `rotation-dpr` (as `pruneInputs` does),
+ * each block resolves against `character.skills` so only the scaling stats,
+ * elements, action buckets and special terms actually read by the rotation's
+ * blocks become relevant, falling back to the conservative union only when a
+ * block uses `forte`/`tunebreak` or fails to resolve.
  */
 export function relevantStatsForObjective(
   spec: ObjectiveSpec,
@@ -30,17 +44,18 @@ export function relevantStatsForObjective(
   kind: SkillKind,
   extraKeys: StatKey[],
   scaling: 'ATK' | 'HP' | 'DEF' = 'ATK',
+  character?: Pick<CharacterData, 'id' | 'skills'>,
 ): StatKey[] {
   const keys = new Set<StatKey>(extraKeys);
   if (spec.kind === 'max-stat') {
     keys.add(spec.stat);
     return [...keys];
   }
-  const addScalingStats = (): void => {
-    if (scaling === 'HP') {
+  const addScalingStats = (s: 'ATK' | 'HP' | 'DEF'): void => {
+    if (s === 'HP') {
       keys.add('hp');
       keys.add('hpPct');
-    } else if (scaling === 'DEF') {
+    } else if (s === 'DEF') {
       keys.add('def');
       keys.add('defPct');
     } else {
@@ -48,10 +63,19 @@ export function relevantStatsForObjective(
       keys.add('atkPct');
     }
   };
-  if (spec.kind === 'rotation-dpr') {
-    // Blocks span unverified-at-search-time kinds/scalings, and buffs can
-    // mod any stat — include every ability stat + every action bucket plus
-    // every buff-modded stat. Weaker pruning, never wrong.
+  const addCommonDamageStats = (attr: Attribute, hasTuneStrain = false): void => {
+    keys.add('critRate');
+    keys.add('critDmg');
+    keys.add(`dmgBonus:${attr}`);
+    keys.add('defIgnore');
+    keys.add('defReduction');
+    keys.add('resistancePenetration');
+    keys.add('amplify');
+    if (hasTuneStrain) keys.add('tuneBreakBoost');
+    keys.add('specialBase');
+    keys.add('specialBonus');
+  };
+  const addConservativeRotation = (): void => {
     keys.add('atk');
     keys.add('atkPct');
     keys.add('hp');
@@ -61,39 +85,185 @@ export function relevantStatsForObjective(
     keys.add('critRate');
     keys.add('critDmg');
     keys.add(`dmgBonus:${attribute}`);
-    for (const bucket of ['basic', 'heavy', 'skill', 'liberation', 'intro', 'outro', 'echo'] as const) {
-      keys.add(`dmgBonus:${bucket}`);
-    }
+    for (const bucket of ALL_ACTION_BUCKETS) keys.add(`dmgBonus:${bucket}`);
+    keys.add('dmgBonus:coordinated');
     keys.add('defIgnore');
+    keys.add('defReduction');
     keys.add('resistancePenetration');
     keys.add('amplify');
     keys.add('negativeStatusAmplify');
+    keys.add('tuneBreakBoost');
     keys.add('specialBase');
     keys.add('specialBonus');
+  };
+
+  if (spec.kind === 'rotation-dpr') {
+    if (character === undefined) {
+      addConservativeRotation();
+    } else {
+      const skillsById = new Map(character.skills.map((s) => [s.id, s] as const));
+      for (const block of spec.blocks) {
+        if (block.damageKind === 'negativeStatus') {
+          keys.add('defIgnore');
+          keys.add('defReduction');
+          keys.add('resistancePenetration');
+          keys.add('negativeStatusAmplify');
+          continue;
+        }
+        if (block.damageKind === 'tuneBreak') {
+          keys.add('tuneBreakBoost');
+          keys.add('resistancePenetration');
+          continue;
+        }
+        if (block.damageKind === 'echoSkill') {
+          if (block.echoAttribute === undefined) {
+            addConservativeRotation();
+            continue;
+          }
+          addScalingStats(block.echoScaling ?? 'ATK');
+          addCommonDamageStats(block.echoAttribute, (block.tuneStrainStacks ?? 0) > 0);
+          keys.add('dmgBonus:echo');
+          continue;
+        }
+        const skill = skillsById.get(block.skillId);
+        if (!skill) {
+          addConservativeRotation();
+          continue;
+        }
+        if (block.damageKind === 'tuneRupture') {
+          const motion = skill.motionValues.find((m) => m.name === block.motionName);
+          if (!motion) {
+            addConservativeRotation();
+            continue;
+          }
+          if (motion.isHealing || /healing/i.test(motion.name)) continue;
+          addScalingStats(motion.scaling ?? skill.scaling);
+          keys.add(`dmgBonus:${skill.attribute}`);
+          keys.add('defIgnore');
+          keys.add('defReduction');
+          keys.add('resistancePenetration');
+          continue;
+        }
+        // Prose-outro skills score via dedicated damage functions (checked before motion lookup).
+        if (jiyanOutroLanceSpec(character.id, skill, block.motionName) !== null) {
+          addScalingStats('ATK');
+          addCommonDamageStats('Aero');
+          keys.add('dmgBonus:coordinated');
+          continue;
+        }
+        if (camellyaOutroTwiningSpec(character.id, skill, block.motionName) !== null) {
+          addScalingStats('ATK');
+          addCommonDamageStats('Havoc');
+          continue;
+        }
+        if (xiangliyaoOutroChainRuleSpec(character.id, skill, block.motionName) !== null) {
+          addScalingStats('ATK');
+          addCommonDamageStats('Electro');
+          continue;
+        }
+        if (hsinOutroSpec(character.id, skill, block.motionName) !== null) {
+          addScalingStats('ATK');
+          addCommonDamageStats('Electro');
+          continue;
+        }
+        // Buff-carrier skill (empty motionValues, not a prose outro) always scores 0.
+        if (skill.motionValues.length === 0) continue;
+        const motion = skill.motionValues.find((m) => m.name === block.motionName);
+        if (!motion) {
+          addConservativeRotation();
+          continue;
+        }
+        if (motion.isHealing || /healing/i.test(motion.name)) continue;
+        const blockKind = motion.dmgType ?? skill.kind;
+        if (blockKind === 'forte' || skill.kind === 'tunebreak') {
+          addConservativeRotation();
+          keys.add(`dmgBonus:${skill.attribute}`);
+          continue;
+        }
+        addScalingStats(motion.scaling ?? skill.scaling);
+        addCommonDamageStats(skill.attribute, (block.tuneStrainStacks ?? 0) > 0);
+        keys.add(`dmgBonus:${blockKind}`);
+        if (isCoordinatedMotion(character.id, motion.name)) {
+          keys.add('dmgBonus:coordinated');
+        }
+      }
+    }
     for (const buff of spec.buffs) {
       for (const mod of buff.mods) keys.add(mod.stat);
     }
     return [...keys];
   }
-  addScalingStats();
+
+  let coordinated = false;
+  let attr = attribute;
+  if (character !== undefined) {
+    const skill = character.skills.find((s) => s.id === spec.skillId);
+    if (skill !== undefined) {
+      if (jiyanOutroLanceSpec(character.id, skill, spec.motionName) !== null) {
+        addScalingStats('ATK');
+        addCommonDamageStats('Aero');
+        keys.add('dmgBonus:coordinated');
+        return [...keys];
+      }
+      if (camellyaOutroTwiningSpec(character.id, skill, spec.motionName) !== null) {
+        addScalingStats('ATK');
+        addCommonDamageStats('Havoc');
+        return [...keys];
+      }
+      if (xiangliyaoOutroChainRuleSpec(character.id, skill, spec.motionName) !== null) {
+        addScalingStats('ATK');
+        addCommonDamageStats('Electro');
+        return [...keys];
+      }
+      if (hsinOutroSpec(character.id, skill, spec.motionName) !== null) {
+        addScalingStats('ATK');
+        addCommonDamageStats('Electro');
+        return [...keys];
+      }
+      attr = skill.attribute;
+      const motion = skill.motionValues.find((m) => m.name === spec.motionName);
+      if (motion !== undefined && isCoordinatedMotion(character.id, motion.name)) {
+        coordinated = true;
+      }
+    }
+  }
+
+  addScalingStats(scaling);
   keys.add('critRate');
   keys.add('critDmg');
-  keys.add(`dmgBonus:${attribute}`);
+  keys.add(`dmgBonus:${attr}`);
   if (kind === 'forte' || kind === 'tunebreak') {
     // Tune Break skills carry no bonus bucket — fall back to the same
     // conservative attribute-only set as unknown (`forte`) buckets.
-    for (const bucket of ['basic', 'heavy', 'skill', 'liberation', 'intro'] as const) {
+    for (const bucket of FORTE_FALLBACK_BUCKETS) {
       keys.add(`dmgBonus:${bucket}`);
     }
   } else {
     keys.add(`dmgBonus:${kind}`);
   }
+  if (coordinated) keys.add('dmgBonus:coordinated');
   keys.add('defIgnore');
+  keys.add('defReduction');
   keys.add('resistancePenetration');
   keys.add('amplify');
   keys.add('specialBase');
   keys.add('specialBonus');
   return [...keys];
+}
+
+/**
+ * Direction in which stat values help the objective: `+1` means higher is
+ * better (the norm), `-1` means lower is better (`resistancePenetration` on
+ * damage objectives, where RES shred is signed negative per doc §6), and `0`
+ * means bidirectional (e.g. a stat helping damage downwards while constrained
+ * upwards by `minStats`, requiring equality to dominate).
+ */
+export type StatPolarity = 1 | -1 | 0;
+
+/** Default monotonicity polarity of `stat` under `objectiveKind` (default: damage). */
+export function statPolarity(stat: StatKey, objectiveKind?: ObjectiveSpec['kind']): 1 | -1 {
+  if (stat === 'resistancePenetration' && objectiveKind !== 'max-stat') return -1;
+  return 1;
 }
 
 /** What one objective needs from the character to prune (see `pruneInputs`). */
@@ -103,6 +273,8 @@ export interface PruneInputs {
   relevantStats: StatKey[];
   /** Whether an echo definition carries a main-slot bonus for this character. */
   isMainCarrier: (echoDefId: string) => boolean;
+  /** Per-stat direction (`+1` higher is better, `-1` lower is better, `0` requires equality). */
+  polarityOf: (stat: StatKey) => StatPolarity;
 }
 
 /**
@@ -131,11 +303,19 @@ export function pruneInputs(
     motion?.dmgType ?? skill?.kind ?? 'basic',
     [...minStatKeys],
     motion?.scaling ?? skill?.scaling ?? 'ATK',
+    character,
   );
+  const hasMinResPen = minStatKeys.includes('resistancePenetration');
+  const polarityOf = (stat: StatKey): StatPolarity => {
+    if (objective.kind === 'max-stat') return 1;
+    if (stat === 'resistancePenetration') return hasMinResPen ? 0 : -1;
+    return 1;
+  };
   return {
     skill,
     relevantStats,
     isMainCarrier: (echoDefId) => hasMainEchoBonus(character.id, echoDefId),
+    polarityOf,
   };
 }
 
@@ -152,6 +332,12 @@ export interface PruneOptions {
   topN: number;
   /** Whether this echo definition carries a main-slot bonus for the character. */
   isMainCarrier?: (echoDefId: string) => boolean;
+  /**
+   * Per-stat monotonicity direction (`+1` higher is better, `-1` lower is
+   * better, `0` requires equality). Defaults to `statPolarity(stat)` (so
+   * `resistancePenetration` defaults to `-1`).
+   */
+  polarityOf?: (stat: StatKey) => StatPolarity;
 }
 
 /**
@@ -219,85 +405,173 @@ export function pruneDominated(
   relevantStats: StatKey[],
   options: PruneOptions,
 ): PruneResult {
-  const contributions = new Map(echoes.map((e) => [e.id, contributionsOf(e)] as const));
-  const relevantSum = (e: OwnedEcho): number => {
-    const map = contributions.get(e.id)!;
-    return relevantStats.reduce((sum, stat) => sum + (map.get(stat) ?? 0), 0);
-  };
-  const poolCosts = echoes.map((e) => e.cost);
-  // Costs seen per (set, def): a (b) dominator's def must never appear at another cost.
-  const costsBySetDef = new Map<string, Set<number>>();
-  for (const echo of echoes) {
-    const key = setDefKey(echo.sonataId, echo.echoDefId);
-    let costs = costsBySetDef.get(key);
-    if (!costs) {
-      costs = new Set();
-      costsBySetDef.set(key, costs);
-    }
-    costs.add(echo.cost);
-  }
-  const defOnlyAtCost = (sonataId: string, echoDefId: string, cost: number): boolean => {
-    const costs = costsBySetDef.get(setDefKey(sonataId, echoDefId))!;
-    return costs.size === 1 && costs.has(cost);
-  };
+  const n = echoes.length;
+  if (n === 0) return { kept: [], pruned: [] };
 
-  const order = echoes
-    .map((echo, index) => ({ echo, index, sum: relevantSum(echo) }))
-    .sort((x, y) => y.sum - x.sum || x.index - y.index);
-  const kept: OwnedEcho[] = [];
-  const pruned = new Set<string>();
-  for (const { echo: incumbent } of order) {
-    const required =
-      Math.max(1, maxSameCostInCombo(incumbent.cost, options.costBudget, poolCosts)) + options.topN - 1;
-    const carrier = options.isMainCarrier?.(incumbent.echoDefId) ?? false;
-    let sameDef = 0;
-    const otherDefs = new Set<string>();
-    for (const challenger of kept) {
-      if (challenger.cost !== incumbent.cost) continue;
-      if (challenger.sonataId !== incumbent.sonataId) continue;
-      if (
-        !dominates(contributions.get(challenger.id)!, contributions.get(incumbent.id)!, relevantStats)
-      ) {
+  const statIndex = new Map<StatKey, number>();
+  const uniqueStats: StatKey[] = [];
+  for (const stat of relevantStats) {
+    if (!statIndex.has(stat)) {
+      statIndex.set(stat, uniqueStats.length);
+      uniqueStats.push(stat);
+    }
+  }
+  const width = uniqueStats.length;
+  if (width === 0) return { kept: [...echoes], pruned: [] };
+
+  const polarityOf = options.polarityOf ?? statPolarity;
+  const polarities = new Int8Array(width);
+  for (let k = 0; k < width; k += 1) polarities[k] = polarityOf(uniqueStats[k]);
+
+  const uniqueCosts = [...new Set(echoes.map((e) => e.cost))];
+  const requiredByCost = new Map<number, number>();
+  for (const cost of uniqueCosts) {
+    requiredByCost.set(
+      cost,
+      Math.max(1, maxSameCostInCombo(cost, options.costBudget, uniqueCosts)) + options.topN - 1,
+    );
+  }
+
+  // Bucket echo indices by (cost, sonataId) and track costs per (sonataId, echoDefId):
+  // a (b) dominator's def must never appear at another cost in the same set.
+  const costBySetDef = new Map<string, number>();
+  const buckets = new Map<string, number[]>();
+  const defIdMap = new Map<string, number>();
+  const defIndex = new Int32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const echo = echoes[i];
+    const sdKey = setDefKey(echo.sonataId, echo.echoDefId);
+    const seenCost = costBySetDef.get(sdKey);
+    if (seenCost === undefined) costBySetDef.set(sdKey, echo.cost);
+    else if (seenCost !== echo.cost) costBySetDef.set(sdKey, -1);
+
+    let dIdx = defIdMap.get(echo.echoDefId);
+    if (dIdx === undefined) {
+      dIdx = defIdMap.size;
+      defIdMap.set(echo.echoDefId, dIdx);
+    }
+    defIndex[i] = dIdx;
+
+    const bKey = `${echo.cost}\u0000${echo.sonataId}`;
+    let bucket = buckets.get(bKey);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(bKey, bucket);
+    }
+    bucket.push(i);
+  }
+
+  const pruned = new Uint8Array(n);
+  let vecs: Float64Array | null = null;
+  let sums: Float64Array | null = null;
+  let onlyAtCost: Uint8Array | null = null;
+  let defSeen: Int32Array | null = null;
+  let stamp = 0;
+
+  for (const bucket of buckets.values()) {
+    const cost = echoes[bucket[0]].cost;
+    const required = requiredByCost.get(cost)!;
+    // An echo needs `required` other kept dominators in its own (cost, sonataId) bucket.
+    if (bucket.length <= required) continue;
+
+    if (vecs === null) {
+      vecs = new Float64Array(n * width);
+      sums = new Float64Array(n);
+      onlyAtCost = new Uint8Array(n);
+      defSeen = new Int32Array(defIdMap.size);
+    }
+
+    for (const idx of bucket) {
+      const echo = echoes[idx];
+      const base = idx * width;
+      const mCol = statIndex.get(echo.mainStat.stat);
+      if (mCol !== undefined) vecs[base + mCol] += echo.mainStat.value;
+      if (echo.secondMainStat) {
+        const sCol = statIndex.get(echo.secondMainStat.stat);
+        if (sCol !== undefined) vecs[base + sCol] += echo.secondMainStat.value;
+      }
+      for (const sub of echo.substats) {
+        const col = statIndex.get(sub.stat);
+        if (col !== undefined) vecs[base + col] += sub.value;
+      }
+      let sum = 0;
+      for (let k = 0; k < width; k += 1) {
+        const p = polarities[k];
+        if (p !== 0) sum += p * vecs[base + k];
+      }
+      sums![idx] = sum;
+      onlyAtCost![idx] = costBySetDef.get(setDefKey(echo.sonataId, echo.echoDefId)) === cost ? 1 : 0;
+    }
+
+    bucket.sort((x, y) => sums![y] - sums![x] || x - y);
+
+    const keptIndices: number[] = [];
+    for (const idx of bucket) {
+      if (keptIndices.length < required) {
+        keptIndices.push(idx);
         continue;
       }
-      if (challenger.echoDefId === incumbent.echoDefId) sameDef += 1;
-      else if (!carrier && defOnlyAtCost(challenger.sonataId, challenger.echoDefId, incumbent.cost)) {
-        otherDefs.add(challenger.echoDefId);
+      const incumbentDef = defIndex[idx];
+      const carrier = options.isMainCarrier?.(echoes[idx].echoDefId) ?? false;
+      const iBase = idx * width;
+      let sameDef = 0;
+      let otherDefs = 0;
+      stamp += 1;
+      for (let j = 0; j < keptIndices.length; j += 1) {
+        const cIdx = keptIndices[j];
+        const cDef = defIndex[cIdx];
+        const isSame = cDef === incumbentDef;
+        if (!isSame && (carrier || onlyAtCost![cIdx] === 0 || defSeen![cDef] === stamp)) continue;
+        if (!dominatesSlice(vecs, cIdx * width, iBase, width, polarities)) continue;
+        if (isSame) {
+          sameDef += 1;
+        } else {
+          defSeen![cDef] = stamp;
+          otherDefs += 1;
+        }
+        if (sameDef + otherDefs >= required) {
+          pruned[idx] = 1;
+          break;
+        }
       }
+      if (pruned[idx] === 0) keptIndices.push(idx);
     }
-    if (sameDef + otherDefs.size >= required) pruned.add(incumbent.id);
-    else kept.push(incumbent);
   }
-  return {
-    kept: echoes.filter((e) => !pruned.has(e.id)),
-    pruned: echoes.filter((e) => pruned.has(e.id)).map((e) => e.id),
-  };
+
+  const kept: OwnedEcho[] = [];
+  const prunedIds: string[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (pruned[i] === 1) prunedIds.push(echoes[i].id);
+    else kept.push(echoes[i]);
+  }
+  return { kept, pruned: prunedIds };
 }
 
 function setDefKey(sonataId: string, echoDefId: string): string {
   return `${sonataId}\u0000${echoDefId}`;
 }
 
-/** Total per-stat contribution: main + secondary + substats. */
-function contributionsOf(echo: OwnedEcho): Map<StatKey, number> {
-  const map = new Map<StatKey, number>();
-  const add = (stat: StatKey, value: number): void => {
-    map.set(stat, (map.get(stat) ?? 0) + value);
-  };
-  add(echo.mainStat.stat, echo.mainStat.value);
-  if (echo.secondMainStat) add(echo.secondMainStat.stat, echo.secondMainStat.value);
-  for (const sub of echo.substats) add(sub.stat, sub.value);
-  return map;
-}
-
-/** True when `a` meets-or-beats `b` on every relevant stat and strictly beats it on one. */
-function dominates(a: Map<StatKey, number>, b: Map<StatKey, number>, relevant: StatKey[]): boolean {
+/** True when `a` meets-or-beats `b` on every relevant stat (respecting polarity) and strictly beats it on one. */
+function dominatesSlice(
+  vecs: Float64Array,
+  aBase: number,
+  bBase: number,
+  width: number,
+  polarities: Int8Array,
+): boolean {
   let strict = false;
-  for (const stat of relevant) {
-    const av = a.get(stat) ?? 0;
-    const bv = b.get(stat) ?? 0;
-    if (av < bv) return false;
-    if (av > bv) strict = true;
+  for (let k = 0; k < width; k += 1) {
+    const p = polarities[k];
+    const av = vecs[aBase + k];
+    const bv = vecs[bBase + k];
+    if (p === 0) {
+      if (av !== bv) return false;
+      continue;
+    }
+    const pa = p * av;
+    const pb = p * bv;
+    if (pa < pb) return false;
+    if (pa > pb) strict = true;
   }
   return strict;
 }

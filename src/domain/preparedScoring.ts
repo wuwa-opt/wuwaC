@@ -1,3 +1,4 @@
+import { STAT_KEYS } from '../data/constants.ts';
 import type { RotationBlockSpec, RotationBuffSpec, StatKey } from '../data/schema.ts';
 import { camellyaOutroTwiningSpec } from './camellya.ts';
 import { cartethyiaConvictionCritDmg, cartethyiaMotionMultiplier } from './cartethyia.ts';
@@ -135,6 +136,15 @@ export function prepareDamage(setup: DamageSetup): SheetScorer {
   computeTuneStrainMultiplier(0, strainStacks); // validates the stacks now
   const convictionCritDmg = cartethyiaConvictionCritDmg(characterId, chain, skill, setup.conviction ?? 0);
 
+  const defInput = {
+    attackerLevel,
+    enemyLevel,
+    enemyDefOverride,
+    defIgnore: 0,
+    defReduction: 0,
+    enemyDefPctReduction,
+  };
+
   return (sheet) => {
     const baseDamage =
       computeBaseDamage(
@@ -144,16 +154,11 @@ export function prepareDamage(setup: DamageSetup): SheetScorer {
       ) *
       motionMultiplier *
       statusMultiplier;
+    defInput.defIgnore = sheet.defIgnore + defIgnoreExtra;
+    defInput.defReduction = sheet.defReduction;
     const resistances =
       computeResMultiplier(enemyRes + sheet.resistancePenetration) *
-      computeDefMultiplier({
-        attackerLevel,
-        enemyLevel,
-        enemyDefOverride,
-        defIgnore: sheet.defIgnore + defIgnoreExtra,
-        defReduction: sheet.defReduction,
-        enemyDefPctReduction,
-      }) *
+      computeDefMultiplier(defInput) *
       dmgReduction *
       elemReduction;
     // computeDmgBonusPercent: 1 + attribute + bucket + extra + coordinated, in that order.
@@ -197,6 +202,18 @@ export function applyStatMods(sheet: StatSheet, mods: readonly StatMod[]): StatS
   return out;
 }
 
+/** Copy `source` into pre-allocated `target` and apply `mods` in exact order (zero allocation). */
+function applyStatModsInto(target: StatSheet, source: StatSheet, mods: readonly StatMod[]): void {
+  for (let i = 0; i < STAT_KEYS.length; i += 1) {
+    const key = STAT_KEYS[i];
+    target[key] = source[key];
+  }
+  for (let i = 0; i < mods.length; i += 1) {
+    const mod = mods[i];
+    target[mod.stat] += mod.value;
+  }
+}
+
 /**
  * One block of `scoreRotationBlocks` as a sheet scorer, or null for a
  * buff carrier (always 0 damage, so it adds nothing to the DPR).
@@ -228,15 +245,19 @@ function prepareBlock(block: RotationBlockSpec, bases: CharacterBases, input: Sc
       throw new Error('tuneBreak block needs the character attribute for its RES term');
     }
     const enemyRes = enemy.baseResistance[attribute];
-    const at = (sheet: StatSheet): number =>
-      computeTuneBreakDamage({
-        multiplier,
-        tuneBreakBoost: sheet.tuneBreakBoost,
-        attackerLevel,
-        enemy,
-        enemyRes,
-        resistancePenetration: sheet.resistancePenetration,
-      }).damage;
+    const tbInput = {
+      multiplier,
+      tuneBreakBoost: 0,
+      attackerLevel,
+      enemy,
+      enemyRes,
+      resistancePenetration: 0,
+    };
+    const at = (sheet: StatSheet): number => {
+      tbInput.tuneBreakBoost = sheet.tuneBreakBoost;
+      tbInput.resistancePenetration = sheet.resistancePenetration;
+      return computeTuneBreakDamage(tbInput).damage;
+    };
     at(emptySheet());
     return at;
   }
@@ -360,12 +381,33 @@ export function prepareRotationDpr(bases: CharacterBases, input: ScoreRotationIn
     terms.push({ variant, score });
   });
 
-  const sheets: StatSheet[] = new Array<StatSheet>(variantMods.length);
+  const globalScratch = globalMods.length > 0 ? emptySheet() : null;
+  const variantCount = variantMods.length;
+  const variantScratches: (StatSheet | null)[] = variantMods.map((mods) => (mods.length > 0 ? emptySheet() : null));
+  const sheets: StatSheet[] = new Array<StatSheet>(variantCount);
+  const termCount = terms.length;
   return (sheet) => {
-    const globalSheet = applyStatMods(sheet, globalMods);
-    for (let v = 0; v < variantMods.length; v += 1) sheets[v] = applyStatMods(globalSheet, variantMods[v]);
+    let globalSheet: StatSheet;
+    if (globalScratch !== null) {
+      applyStatModsInto(globalScratch, sheet, globalMods);
+      globalSheet = globalScratch;
+    } else {
+      globalSheet = sheet;
+    }
+    for (let v = 0; v < variantCount; v += 1) {
+      const scratch = variantScratches[v];
+      if (scratch !== null) {
+        applyStatModsInto(scratch, globalSheet, variantMods[v]);
+        sheets[v] = scratch;
+      } else {
+        sheets[v] = globalSheet;
+      }
+    }
     let dpr = 0;
-    for (const term of terms) dpr += term.score(sheets[term.variant]);
+    for (let i = 0; i < termCount; i += 1) {
+      const term = terms[i];
+      dpr += term.score(sheets[term.variant]);
+    }
     return dpr;
   };
 }

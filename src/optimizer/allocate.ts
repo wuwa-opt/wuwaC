@@ -202,7 +202,8 @@ export async function runAllocation(plan: AllocationPlan, options: AllocationOpt
     (evaluated: number, total: number): void =>
       options.onProgress?.({ phase, index, count, characterId, evaluated, total });
 
-  // Baselines first: one tiny exact search per member over its equipped Echoes.
+  // Baselines first: one tiny exact search per member over its 5 equipped Echoes
+  // (below `INLINE_POOL_MAX`, so default `runOptimization` runs them inline with no Worker spawn).
   const baselines: Pick<MemberAllocation, 'baseline' | 'baselineNote'>[] = [];
   for (const [index, member] of plan.members.entries()) {
     const equipped = plan.echoes.filter((e) => e.equippedTo === member.characterId);

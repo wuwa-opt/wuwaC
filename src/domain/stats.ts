@@ -5,19 +5,19 @@ import {
   type BuffPreset,
 } from '../data/buffPresets.ts';
 import {
-  CHAIN_PRESETS,
+  CHAIN_COMBAT_PRESETS,
   type ChainNotePreset,
   type ChainPreset,
   type ChainSheetPreset,
 } from '../data/chainPresets.ts';
-import {
-  statKeySchema,
-  type CharacterData,
-  type OwnedEcho,
-  type RosterEntry,
-  type SonataSetData,
-  type StatKey,
-  type WeaponData,
+import { STAT_KEYS } from '../data/constants.ts';
+import type {
+  CharacterData,
+  OwnedEcho,
+  RosterEntry,
+  SonataSetData,
+  StatKey,
+  WeaponData,
 } from '../data/schema.ts';
 
 /**
@@ -30,7 +30,9 @@ export type StatSheet = Record<StatKey, number>;
 
 /** Zeroed sheet. Documented base values (crit 5%/150%) are seeded in `computeStats`, not here. */
 export function emptySheet(): StatSheet {
-  return Object.fromEntries(statKeySchema.options.map((k) => [k, 0])) as StatSheet;
+  const sheet = {} as StatSheet;
+  for (let i = 0; i < STAT_KEYS.length; i += 1) sheet[STAT_KEYS[i]] = 0;
+  return sheet;
 }
 
 /**
@@ -201,7 +203,7 @@ for (const preset of BUFF_PRESETS) {
 }
 /** Chain transcriptions by `${characterId}@${rank}` (all scopes — sheet applies here, others silence warnings). */
 const CHAIN_BY_RANK = new Map<string, ChainPreset[]>();
-for (const preset of CHAIN_PRESETS) {
+for (const preset of CHAIN_COMBAT_PRESETS) {
   const key = `${preset.characterId}@${preset.rank}`;
   const list = CHAIN_BY_RANK.get(key);
   if (list) list.push(preset);

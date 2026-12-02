@@ -21,6 +21,12 @@ export interface ProgressMessage {
   total: number;
 }
 
+export interface ThresholdMessage {
+  type: 'threshold';
+  id: number;
+  threshold: number;
+}
+
 export interface ResultMessage {
   type: 'result';
   id: number;
@@ -33,8 +39,8 @@ export interface ErrorMessage {
   message: string;
 }
 
-export type WorkerIn = RunMessage;
-export type WorkerOut = ProgressMessage | ResultMessage | ErrorMessage;
+export type WorkerIn = RunMessage | ThresholdMessage;
+export type WorkerOut = ProgressMessage | ThresholdMessage | ResultMessage | ErrorMessage;
 
 /** Narrow an unknown posted message to the protocol. */
 export function isWorkerOut(message: unknown): message is WorkerOut {
@@ -44,6 +50,8 @@ export function isWorkerOut(message: unknown): message is WorkerOut {
   switch (record.type) {
     case 'progress':
       return typeof record.evaluated === 'number' && typeof record.total === 'number';
+    case 'threshold':
+      return typeof record.threshold === 'number' && Number.isFinite(record.threshold);
     case 'result': {
       if (typeof record.result !== 'object' || record.result === null) return false;
       const result = record.result as Record<string, unknown>;

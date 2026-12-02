@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadBundledSnapshot } from '../data/index.ts';
+import { standardMob } from '../domain/damage.ts';
 import {
   createProgressTracker,
   isWorkerOut,
   progressStep,
 } from './protocol.ts';
-import { defaultConcurrency, readDeviceHints, runOptimization, type WorkerLike } from './worker.ts';
+import {
+  createWorkerPool,
+  defaultConcurrency,
+  readDeviceHints,
+  runOptimization,
+  type WorkerLike,
+} from './worker.ts';
 import type { RunMessage } from './protocol.ts';
 import type { OwnedEcho } from '../data/schema.ts';
 import type { RankedBuild, SearchData, SearchResult } from './search.ts';
@@ -13,6 +21,10 @@ import { emptySheet } from '../domain/stats.ts';
 describe('isWorkerOut', () => {
   it('accepts protocol messages and rejects impostors', () => {
     expect(isWorkerOut({ type: 'progress', id: 1, evaluated: 3, total: 56 })).toBe(true);
+    expect(isWorkerOut({ type: 'threshold', id: 1, threshold: 123.5 })).toBe(true);
+    expect(isWorkerOut({ type: 'threshold', id: 1, threshold: Number.NaN })).toBe(false);
+    expect(isWorkerOut({ type: 'threshold', id: 1, threshold: Infinity })).toBe(false);
+    expect(isWorkerOut({ type: 'threshold', id: 1 })).toBe(false);
     expect(
       isWorkerOut({ type: 'result', id: 1, result: { builds: [], evaluated: 0, scored: 0, total: 0, prunedEchoes: [] } }),
     ).toBe(true);
@@ -283,5 +295,176 @@ describe('runOptimization across worker shards', () => {
     });
     handle.cancel();
     expect(fakes.every((f) => f.terminated)).toBe(true);
+  });
+
+  it('broadcasts improved shard thresholds to unfinished sibling workers only', async () => {
+    const fakes = [new FakeWorker(), new FakeWorker(), new FakeWorker()];
+    let made = 0;
+    const handle = runOptimization(data, { topN: 1 } as never, {
+      createWorker: () => fakes[made++],
+      concurrency: 3,
+    });
+    const id = (fakes[0].posted[0] as RunMessage).id;
+
+    // Shard 0 reports threshold 100 -> sent to shards 1 and 2, not back to 0.
+    fakes[0].deliver({ type: 'threshold', id, threshold: 100 });
+    expect(fakes[0].posted).toHaveLength(1);
+    expect(fakes[1].posted[1]).toEqual({ type: 'threshold', id, threshold: 100 });
+    expect(fakes[2].posted[1]).toEqual({ type: 'threshold', id, threshold: 100 });
+
+    // Non-improving threshold (<= 100) is ignored.
+    fakes[1].deliver({ type: 'threshold', id, threshold: 95 });
+    fakes[1].deliver({ type: 'threshold', id, threshold: 100 });
+    expect(fakes[0].posted).toHaveLength(1);
+    expect(fakes[2].posted).toHaveLength(2);
+
+    // Shard 2 finishes; shard 1 raises threshold to 150 -> sent to shard 0 only (not finished shard 2).
+    const emptyRes: SearchResult = { builds: [], evaluated: 7, scored: 1, total: 21, prunedEchoes: [] };
+    fakes[2].deliver({ type: 'result', id, result: emptyRes });
+    fakes[1].deliver({ type: 'threshold', id, threshold: 150 });
+    expect(fakes[0].posted[1]).toEqual({ type: 'threshold', id, threshold: 150 });
+    expect(fakes[1].posted).toHaveLength(2);
+    expect(fakes[2].posted).toHaveLength(2);
+
+    fakes[0].deliver({ type: 'result', id, result: emptyRes });
+    fakes[1].deliver({ type: 'result', id, result: emptyRes });
+    await handle.promise;
+  });
+
+  it('cleans up partially spawned workers when createWorker throws', async () => {
+    const first = new FakeWorker();
+    let calls = 0;
+    const handle = runOptimization(data, { topN: 1 } as never, {
+      createWorker: () => {
+        calls += 1;
+        if (calls === 1) return first;
+        throw new Error('worker limit reached');
+      },
+      concurrency: 3,
+    });
+    await expect(handle.promise).rejects.toThrow('worker limit reached');
+    expect(first.terminated).toBe(true);
+  });
+});
+
+describe('warm worker pool and tiny-pool inline execution', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reuses warm workers across sequential runs and terminates them after idle timeout', async () => {
+    vi.useFakeTimers();
+    const created: FakeWorker[] = [];
+    const pool = createWorkerPool(() => {
+      const w = new FakeWorker();
+      created.push(w);
+      return w;
+    }, 5_000);
+    const data = { echoes: Array.from({ length: 10 }, (_, i) => echo(`e${i}`)) } as unknown as SearchData;
+    const emptyRes: SearchResult = { builds: [], evaluated: 10, scored: 1, total: 20, prunedEchoes: [] };
+
+    // First run spawns 2 workers and returns them to the idle pool on completion.
+    const run1 = runOptimization(data, { topN: 1 } as never, { pool, concurrency: 2 });
+    expect(created).toHaveLength(2);
+    const id1 = (created[0].posted[0] as RunMessage).id;
+    created[0].deliver({ type: 'result', id: id1, result: emptyRes });
+    created[1].deliver({ type: 'result', id: id1, result: emptyRes });
+    await run1.promise;
+    expect(created.every((w) => !w.terminated)).toBe(true);
+
+    // Second sequential run reuses the exact same 2 warm workers.
+    const run2 = runOptimization(data, { topN: 1 } as never, { pool, concurrency: 2 });
+    expect(created).toHaveLength(2);
+    const id2 = (created[0].posted[1] as RunMessage).id;
+    created[0].deliver({ type: 'result', id: id2, result: emptyRes });
+    created[1].deliver({ type: 'result', id: id2, result: emptyRes });
+    await run2.promise;
+    expect(created.every((w) => !w.terminated)).toBe(true);
+
+    // Idle timeout terminates warm workers so idle tabs release memory.
+    vi.advanceTimersByTime(5_000);
+    expect(created.every((w) => w.terminated)).toBe(true);
+  });
+
+  it('terminates pooled workers on cancel or error, and cleans up partial spawns', async () => {
+    const created: FakeWorker[] = [];
+    let failOn = -1;
+    const pool = createWorkerPool(() => {
+      if (created.length === failOn) throw new Error('spawn boom');
+      const w = new FakeWorker();
+      created.push(w);
+      return w;
+    }, 60_000);
+    const data = { echoes: Array.from({ length: 10 }, (_, i) => echo(`e${i}`)) } as unknown as SearchData;
+
+    // Cancel terminates active workers immediately.
+    const cancelled = runOptimization(data, { topN: 1 } as never, { pool, concurrency: 2 });
+    cancelled.cancel();
+    expect(created).toHaveLength(2);
+    expect(created.every((w) => w.terminated)).toBe(true);
+
+    // Partial spawn failure cleans up the newly spawned worker and rejects.
+    failOn = 3; // index 2 spawns, index 3 throws
+    const failed = runOptimization(data, { topN: 1 } as never, { pool, concurrency: 2 });
+    await expect(failed.promise).rejects.toThrow('spawn boom');
+    expect(created).toHaveLength(3);
+    expect(created[2].terminated).toBe(true);
+
+    pool.dispose();
+  });
+
+  it('runs tiny pools (<= 8 Echoes) inline without spawning a Web Worker', async () => {
+    const snapshot = loadBundledSnapshot();
+    const jiyan = snapshot.characters.find((c) => c.id === 'jiyan')!;
+    const weapon = snapshot.weapons.find((w) => w.id === 'verdant-summit')!;
+    const five = ['a', 'b', 'c', 'd', 'e'].map(echo);
+    const searchData: SearchData = {
+      character: jiyan,
+      weapon,
+      roster: {
+        characterId: 'jiyan',
+        level: 90,
+        ascension: 6,
+        resonanceChain: 0,
+        forteLevels: {},
+        weaponId: weapon.id,
+        weaponLevel: 90,
+        weaponRank: 1,
+      },
+      echoes: five,
+      sonataSets: [],
+      enemy: standardMob(90),
+    };
+    const onProgress = vi.fn();
+    // No createWorker / no global Worker in Node/jsdom -> proves inline execution.
+    const handle = runOptimization(searchData, {
+      costBudget: 12,
+      sonataLock: { mode: 'none' },
+      objective: { kind: 'max-stat', stat: 'atk' },
+      topN: 1,
+      prune: false,
+    });
+    handle.onProgress(onProgress);
+    const result = await handle.promise;
+    expect(result.builds).toHaveLength(1);
+    expect(result.builds[0].score).toBe(5);
+    expect(onProgress).toHaveBeenCalled();
+
+    // Cancel before the microtask settles neither runs nor settles.
+    const cancelHandle = runOptimization(searchData, {
+      costBudget: 12,
+      sonataLock: { mode: 'none' },
+      objective: { kind: 'max-stat', stat: 'atk' },
+      topN: 1,
+      prune: false,
+    });
+    let settled = false;
+    void cancelHandle.promise.then(
+      () => { settled = true; },
+      () => { settled = true; },
+    );
+    cancelHandle.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
   });
 });

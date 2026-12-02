@@ -1,4 +1,4 @@
-import { CHAIN_PRESETS, type ChainTeamPreset } from '../data/chainPresets.ts';
+import { CHAIN_TEAM_PRESETS } from '../data/chainTeamPresets.ts';
 import { TEAM_BUFFS } from '../data/teamBuffs.ts';
 import type { Team } from '../data/schema.ts';
 import type { RotationBuff } from './rotation.ts';
@@ -45,9 +45,8 @@ export function resolveTeamBuffs(
     }
     const entries = TEAM_BUFFS.filter((e) => e.characterId === characterId);
     const rank = chainRanks[characterId] ?? 0;
-    const chainEntries = CHAIN_PRESETS.filter(
-      (e): e is ChainTeamPreset =>
-        e.scope === 'team' && e.characterId === characterId && e.rank <= rank,
+    const chainEntries = CHAIN_TEAM_PRESETS.filter(
+      (e) => e.characterId === characterId && e.rank <= rank,
     );
     if (entries.length === 0 && chainEntries.length === 0) {
       warnings.push(`no transcribable team buffs for ${name}`);

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { OwnedEcho, StatKey } from '../data/schema.ts';
-import { maxSameCostInCombo, pruneDominated, relevantStatsForObjective } from './prune.ts';
+import { loadBundledSnapshot } from '../data/index.ts';
+import { presetsForCharacter, presetToBlocks } from '../data/rotationPresets.ts';
+import type { ObjectiveSpec, OwnedEcho, StatKey } from '../data/schema.ts';
+import { maxSameCostInCombo, pruneDominated, pruneInputs, relevantStatsForObjective, statPolarity } from './prune.ts';
 
 function mkEcho(
   id: string,
@@ -171,6 +173,43 @@ describe('pruneDominated', () => {
     expect(carrier.pruned).toEqual(['c']);
     expect(carrier.kept.map((e) => e.id)).toEqual(expect.arrayContaining(['a', 'b']));
   });
+
+  it('treats resistancePenetration as lower-is-better (signed RES shred) by default', () => {
+    expect(statPolarity('resistancePenetration')).toBe(-1);
+    expect(statPolarity('resistancePenetration', 'expected-damage')).toBe(-1);
+    expect(statPolarity('resistancePenetration', 'rotation-dpr')).toBe(-1);
+    expect(statPolarity('resistancePenetration', 'max-stat')).toBe(1);
+    expect(statPolarity('atk')).toBe(1);
+
+    // Budget 10, 4-cost, top-1: required 1 dominator.
+    // shred10 (-10% RES shred) strictly beats shred5 (-5%) and plain (0).
+    const shred10 = mkEcho('shred10', 4, { atk: 100, resistancePenetration: -0.1 });
+    const shred5 = mkEcho('shred5', 4, { atk: 100, resistancePenetration: -0.05 });
+    const plain = mkEcho('plain', 4, { atk: 100 });
+    const res = pruneDominated([plain, shred5, shred10, ...fillers(4)], ['atk', 'resistancePenetration'], budget10);
+    expect(res.pruned.sort()).toEqual(['plain', 'shred5']);
+    expect(res.kept.map((e) => e.id)).toContain('shred10');
+
+    // A high-ATK echo without shred must NOT drop a lower-ATK echo that carries shred.
+    const highAtk = mkEcho('highAtk', 4, { atk: 500 });
+    const lowAtkShred = mkEcho('lowAtkShred', 4, { atk: 50, resistancePenetration: -0.1 });
+    expect(
+      pruneDominated([highAtk, lowAtkShred, ...fillers(4)], ['atk', 'resistancePenetration'], budget10).pruned,
+    ).toEqual([]);
+
+    // Under max-stat polarity (+1), higher resistancePenetration wins instead.
+    expect(
+      pruneDominated([plain, shred10, ...fillers(4)], ['resistancePenetration'], { ...budget10, polarityOf: () => 1 }).pruned,
+    ).toEqual(['shred10']);
+
+    // Bidirectional polarity (0) requires equality to dominate on that stat.
+    expect(
+      pruneDominated([plain, shred10, ...fillers(4)], ['atk', 'resistancePenetration'], {
+        ...budget10,
+        polarityOf: (s) => (s === 'resistancePenetration' ? 0 : 1),
+      }).pruned,
+    ).toEqual([]);
+  });
 });
 
 describe('relevantStatsForObjective', () => {
@@ -241,5 +280,170 @@ describe('relevantStatsForObjective', () => {
     const keys = relevantStatsForObjective(spec, 'Spectro', 'basic', [], 'ATK');
     expect(keys).toContain('dmgBonus:basic');
     expect(keys).not.toContain('dmgBonus:liberation');
+  });
+
+  describe('block-aware rotation-dpr resolution via pruneInputs', () => {
+    const snapshot = loadBundledSnapshot();
+    const charById = (id: string) => snapshot.characters.find((c) => c.id === id)!;
+
+    it('resolves Jiyan rotation preset to ATK + Aero + intro/heavy/skill/coordinated only', () => {
+      const jiyan = charById('jiyan');
+      const spec: ObjectiveSpec = {
+        kind: 'rotation-dpr',
+        blocks: presetToBlocks(presetsForCharacter('jiyan')[0]),
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      };
+      const keys = pruneInputs(jiyan, spec).relevantStats;
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          'atk',
+          'atkPct',
+          'critRate',
+          'critDmg',
+          'dmgBonus:Aero',
+          'dmgBonus:intro',
+          'dmgBonus:heavy',
+          'dmgBonus:skill',
+          'dmgBonus:coordinated',
+          'defIgnore',
+          'defReduction',
+          'resistancePenetration',
+          'amplify',
+        ]),
+      );
+      for (const excluded of [
+        'hp',
+        'hpPct',
+        'def',
+        'defPct',
+        'dmgBonus:basic',
+        'dmgBonus:liberation',
+        'dmgBonus:outro',
+        'dmgBonus:echo',
+        'negativeStatusAmplify',
+        'tuneBreakBoost',
+      ]) {
+        expect(keys).not.toContain(excluded);
+      }
+    });
+
+    it('narrows negativeStatus, tuneBreak, echoSkill, and tuneRupture blocks to their actual stats', () => {
+      const jiyan = charById('jiyan');
+      const aemeath = charById('aemeath');
+
+      const nsKeys = pruneInputs(jiyan, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: '', motionName: '', forteLevel: 1, activeBuffIds: [], damageKind: 'negativeStatus', statusType: 'aeroErosion', statusStacks: 3 }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect([...nsKeys].sort()).toEqual(['defIgnore', 'defReduction', 'negativeStatusAmplify', 'resistancePenetration']);
+
+      const tbKeys = pruneInputs(jiyan, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: '', motionName: '', forteLevel: 1, activeBuffIds: [], damageKind: 'tuneBreak', tuneBreakMultiplier: 1.5 }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect([...tbKeys].sort()).toEqual(['resistancePenetration', 'tuneBreakBoost']);
+
+      const echoKeys = pruneInputs(jiyan, {
+        kind: 'rotation-dpr',
+        blocks: [{
+          skillId: '',
+          motionName: 'Lorelei',
+          forteLevel: 1,
+          activeBuffIds: [],
+          damageKind: 'echoSkill',
+          echoMotionValue: 4.05,
+          echoAttribute: 'Havoc',
+          echoScaling: 'HP',
+          tuneStrainStacks: 2,
+        }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect(echoKeys).toEqual(expect.arrayContaining(['hp', 'hpPct', 'dmgBonus:Havoc', 'dmgBonus:echo', 'tuneBreakBoost', 'critRate']));
+      expect(echoKeys).not.toContain('atk');
+      expect(echoKeys).not.toContain('dmgBonus:Aero');
+
+      const trSkill = aemeath.skills.find((s) => s.motionValues.some((m) => m.name === 'Tune Rupture Response - Starburst DMG'))!;
+      const trKeys = pruneInputs(aemeath, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: trSkill.id, motionName: 'Tune Rupture Response - Starburst DMG', forteLevel: 10, activeBuffIds: [], damageKind: 'tuneRupture', tuneResponseStacks: 3 }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect(trKeys).toEqual(expect.arrayContaining(['atk', 'atkPct', `dmgBonus:${trSkill.attribute}`, 'defIgnore', 'defReduction', 'resistancePenetration']));
+      expect(trKeys).not.toContain('critRate');
+      expect(trKeys).not.toContain('dmgBonus:basic');
+    });
+
+    it('handles prose-outro skills, buff-carrier outros, and coordinated motions', () => {
+      const camellya = charById('camellya');
+      const camOutro = camellya.skills.find((s) => s.kind === 'outro')!;
+      const camKeys = pruneInputs(camellya, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: camOutro.id, motionName: '', forteLevel: 10, activeBuffIds: [] }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect(camKeys).toEqual(expect.arrayContaining(['atk', 'atkPct', 'dmgBonus:Havoc', 'critRate']));
+      expect(camKeys).not.toContain('dmgBonus:coordinated');
+      expect(camKeys).not.toContain('hp');
+
+      // Yangyang's outro is a pure buff carrier (0 damage) -> adds no stats.
+      const yangyang = charById('yangyang');
+      const yyOutro = yangyang.skills.find((s) => s.kind === 'outro')!;
+      const yyKeys = pruneInputs(yangyang, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: yyOutro.id, motionName: '', forteLevel: 10, activeBuffIds: [] }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect(yyKeys).toEqual([]);
+
+      // Zhezhi's Inklit Spirit DMG is a coordinated motion (both expected-damage and rotation-dpr).
+      const zhezhi = charById('zhezhi');
+      const zzLib = zhezhi.skills.find((s) => s.motionValues.some((m) => m.name === 'Inklit Spirit DMG'))!;
+      const zzRotKeys = pruneInputs(zhezhi, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: zzLib.id, motionName: 'Inklit Spirit DMG', forteLevel: 10, activeBuffIds: [] }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect(zzRotKeys).toContain('dmgBonus:coordinated');
+      const zzExpKeys = pruneInputs(zhezhi, {
+        kind: 'expected-damage',
+        skillId: zzLib.id,
+        motionName: 'Inklit Spirit DMG',
+        forteLevel: 10,
+        crit: 'expected',
+      }).relevantStats;
+      expect(zzExpKeys).toContain('dmgBonus:coordinated');
+    });
+
+    it('falls back to conservative union when a block uses forte/tunebreak or fails to resolve', () => {
+      const lynae = charById('lynae');
+      const tbSkill = lynae.skills.find((s) => s.kind === 'tunebreak')!;
+      const tbMotion = tbSkill.motionValues[0];
+      const forteKeys = pruneInputs(lynae, {
+        kind: 'rotation-dpr',
+        blocks: [{ skillId: tbSkill.id, motionName: tbMotion.name, forteLevel: 10, activeBuffIds: [] }],
+        buffs: [],
+        globalBuffIds: [],
+        crit: 'expected',
+      }).relevantStats;
+      expect(forteKeys).toEqual(expect.arrayContaining(['hp', 'def', 'dmgBonus:basic', 'dmgBonus:echo', 'dmgBonus:coordinated']));
+    });
   });
 });

@@ -1,9 +1,9 @@
-import {
-  attributeSchema,
-  type Attribute,
-  type CharacterSkill,
-  type DamageType,
-  type MotionBonusKind,
+import { ATTRIBUTES } from '../data/constants.ts';
+import type {
+  Attribute,
+  CharacterSkill,
+  DamageType,
+  MotionBonusKind,
 } from '../data/schema.ts';
 import { computeAbilityStat, computeAtk, type StatSheet } from './stats.ts';
 import {
@@ -60,13 +60,13 @@ export interface EnemyProfile {
 }
 
 function zeroResistances(): Record<Attribute, number> {
-  return Object.fromEntries(attributeSchema.options.map((a) => [a, 0])) as Record<Attribute, number>;
+  return Object.fromEntries(ATTRIBUTES.map((a) => [a, 0])) as Record<Attribute, number>;
 }
 
 /** Generic non-boss enemy: 10% base resistance per element (doc §6). */
 export function standardMob(level: number): EnemyProfile {
   const baseResistance = zeroResistances();
-  for (const a of attributeSchema.options) baseResistance[a] = 0.1;
+  for (const a of ATTRIBUTES) baseResistance[a] = 0.1;
   return {
     name: `Level ${level} mob`,
     level,

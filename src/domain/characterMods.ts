@@ -1,4 +1,4 @@
-import { CHAIN_PRESETS, type ChainMotionPreset } from '../data/chainPresets.ts';
+import { CHAIN_COMBAT_PRESETS, type ChainMotionPreset } from '../data/chainPresets.ts';
 import type { CharacterSkill, MotionBonusKind, SkillKind } from '../data/schema.ts';
 import { aemeathSkillMods } from './aemeath.ts';
 import { chisaSkillMods, isChisaParameterMotion, type ChisaModInputs } from './chisa.ts';
@@ -70,7 +70,7 @@ const NEUTRAL_MODS: ResolvedSkillMods = {
 
 /** Motion-scope chain transcriptions by character (rank-gated at consumption). */
 const CHAIN_MOTION = new Map<string, ChainMotionPreset[]>();
-for (const preset of CHAIN_PRESETS) {
+for (const preset of CHAIN_COMBAT_PRESETS) {
   if (preset.scope !== 'motion') continue;
   const list = CHAIN_MOTION.get(preset.characterId);
   if (list) list.push(preset);

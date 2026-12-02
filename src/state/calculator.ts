@@ -86,6 +86,7 @@ interface CalculatorState {
   resetFromRoster: (entry: RosterEntry) => void;
   resetAll: () => void;
   addBlock: (block: Omit<ActionBlock, 'id'>) => ActionBlock;
+  addBlocks: (blocks: readonly Omit<ActionBlock, 'id'>[]) => ActionBlock[];
   removeBlock: (id: string) => void;
   moveBlock: (id: string, direction: -1 | 1) => void;
   setBlockForte: (id: string, forteLevel: number) => void;
@@ -234,6 +235,12 @@ export const useCalculatorStore = create<CalculatorState>()((set) => ({
     const row: ActionBlock = { ...block, id: crypto.randomUUID() };
     set((s) => ({ blocks: [...s.blocks, row] }));
     return row;
+  },
+  addBlocks: (blocks) => {
+    if (blocks.length === 0) return [];
+    const rows: ActionBlock[] = blocks.map((block) => ({ ...block, id: crypto.randomUUID() }));
+    set((s) => ({ blocks: [...s.blocks, ...rows] }));
+    return rows;
   },
   removeBlock: (id) => set((s) => ({ blocks: s.blocks.filter((b) => b.id !== id) })),
   moveBlock: (id, direction) =>

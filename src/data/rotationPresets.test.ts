@@ -3,13 +3,14 @@ import { loadBundledSnapshot } from './index.ts';
 import { isParameterMotionRow } from '../domain/characterMods.ts';
 import { isBlockStale } from '../domain/rotation.ts';
 import {
+  loadAllRotationPresets,
+  loadPresetsForCharacter,
   presetToBlocks,
-  presetsForCharacter,
-  ROTATION_PRESETS,
   type RotationPreset,
 } from './rotationPresets.ts';
 
 const snapshot = loadBundledSnapshot();
+const ROTATION_PRESETS = await loadAllRotationPresets();
 
 /** Every per-character preset module on disk, whatever its export names. */
 const presetModules = import.meta.glob<{ [key: string]: unknown }>('./rotationPreset-*.ts', {
@@ -71,7 +72,7 @@ describe('rotation presets', () => {
     }
   });
 
-  it('maps the Aemeath exemplar to its 15 calculator blocks', () => {
+  it('maps the Aemeath exemplar to its 15 calculator blocks', async () => {
     const preset = ROTATION_PRESETS.find((p) => p.id === 'aemeath-prydwen-easy')!;
     const blocks = presetToBlocks(preset);
     expect(blocks).toHaveLength(15);
@@ -82,12 +83,12 @@ describe('rotation presets', () => {
       activeBuffIds: [],
     });
     expect(blocks[14]).toEqual({ skillId: '1004609', motionName: '', forteLevel: 10, activeBuffIds: [] });
-    expect(presetsForCharacter('aemeath').map((p) => p.id)).toEqual(['aemeath-prydwen-easy']);
-    expect(presetsForCharacter('no-such-character')).toEqual([]);
+    expect((await loadPresetsForCharacter('aemeath')).map((p) => p.id)).toEqual(['aemeath-prydwen-easy']);
+    expect(await loadPresetsForCharacter('no-such-character')).toEqual([]);
   });
 
-  it('maps the Hsin dual-mode presets to their calculator blocks', () => {
-    expect(presetsForCharacter('hsin').map((p) => p.id)).toEqual([
+  it('maps the Hsin dual-mode presets to their calculator blocks', async () => {
+    expect((await loadPresetsForCharacter('hsin')).map((p) => p.id)).toEqual([
       'hsin-prydwen-electro-flare',
       'hsin-prydwen-unison',
     ]);

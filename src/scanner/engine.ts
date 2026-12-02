@@ -46,7 +46,8 @@ function pageWords(page: Page): OcrWord[] {
     .map((w) => ({ text: w.text, confidence: w.confidence, bbox: w.bbox }));
 }
 
-function bindOcr(worker: Worker, image: Blob, bitmap: ImageBitmap): OcrFn {
+function bindOcr(worker: Worker, image: Blob, bitmap: ImageBitmap, scratch: HTMLCanvasElement): OcrFn {
+  const ctx = scratch.getContext('2d');
   return async (rect, mode) => {
     await worker.setParameters({
       tessedit_pageseg_mode: mode === 'sparse' ? PSM.SPARSE_TEXT : mode === 'line' || mode === 'tag' ? PSM.SINGLE_LINE : PSM.SINGLE_BLOCK,
@@ -60,11 +61,13 @@ function bindOcr(worker: Worker, image: Blob, bitmap: ImageBitmap): OcrFn {
       return pageWords(data);
     }
     // The tag: a crop of the decoded frame, so the worker decodes a few KB instead of the frame.
-    const canvas = document.createElement('canvas');
-    canvas.width = rect.width;
-    canvas.height = rect.height;
-    canvas.getContext('2d')?.drawImage(bitmap, rect.left, rect.top, rect.width, rect.height, 0, 0, rect.width, rect.height);
-    const { data } = await worker.recognize(canvas, {}, { blocks: true });
+    if (scratch.width !== rect.width) scratch.width = rect.width;
+    if (scratch.height !== rect.height) scratch.height = rect.height;
+    if (ctx !== null) {
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.drawImage(bitmap, rect.left, rect.top, rect.width, rect.height, 0, 0, rect.width, rect.height);
+    }
+    const { data } = await worker.recognize(scratch, {}, { blocks: true });
     return pageWords(data).map((w) => ({
       ...w,
       bbox: { x0: w.bbox.x0 + rect.left, y0: w.bbox.y0 + rect.top, x1: w.bbox.x1 + rect.left, y1: w.bbox.y1 + rect.top },
@@ -72,44 +75,52 @@ function bindOcr(worker: Worker, image: Blob, bitmap: ImageBitmap): OcrFn {
   };
 }
 
-/** Pixels of one region of the decoded frame, via a canvas (main thread; regions are small). */
-function bindPixels(bitmap: ImageBitmap): PixelFn {
+/** Pixels of one region of the decoded frame, via a reused canvas (main thread; regions are small). */
+function bindPixels(bitmap: ImageBitmap, scratch: HTMLCanvasElement = document.createElement('canvas')): PixelFn {
+  const ctx = scratch.getContext('2d', { willReadFrequently: true });
   return (rect) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = rect.width;
-    canvas.height = rect.height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (ctx === null) return Promise.reject(new Error('No 2D canvas available to check the image.'));
+    if (scratch.width !== rect.width) scratch.width = rect.width;
+    if (scratch.height !== rect.height) scratch.height = rect.height;
+    ctx.clearRect(0, 0, rect.width, rect.height);
     ctx.drawImage(bitmap, rect.left, rect.top, rect.width, rect.height, 0, 0, rect.width, rect.height);
     const { data } = ctx.getImageData(0, 0, rect.width, rect.height);
     return Promise.resolve({ width: rect.width, height: rect.height, data });
   };
 }
 
+interface WorkerSlot {
+  worker: Worker;
+  ocrCanvas: HTMLCanvasElement;
+  pixelCanvas: HTMLCanvasElement;
+}
+
 /** Start `size` OCR workers (each loads the ~3 MB core + ~3 MB model once). */
 export async function createScanEngine(size = 2): Promise<ScanEngine> {
   const base = ocrBaseUrl();
-  const workers = await Promise.all(
-    Array.from({ length: size }, () =>
-      createWorker('eng', 1, {
+  const slots: WorkerSlot[] = await Promise.all(
+    Array.from({ length: size }, async () => ({
+      worker: await createWorker('eng', 1, {
         workerPath: `${base}worker.min.js`,
         corePath: base,
         langPath: base.replace(/\/$/, ''),
         cacheMethod: 'none',
         gzip: true,
       }),
-    ),
+      ocrCanvas: document.createElement('canvas'),
+      pixelCanvas: document.createElement('canvas'),
+    })),
   );
-  const idle = [...workers];
-  const waiting: ((w: Worker) => void)[] = [];
-  const acquire = (): Promise<Worker> => {
+  const idle = [...slots];
+  const waiting: ((slot: WorkerSlot) => void)[] = [];
+  const acquire = (): Promise<WorkerSlot> => {
     const free = idle.pop();
     return free !== undefined ? Promise.resolve(free) : new Promise((resolve) => waiting.push(resolve));
   };
-  const release = (w: Worker): void => {
+  const release = (slot: WorkerSlot): void => {
     const next = waiting.shift();
-    if (next !== undefined) next(w);
-    else idle.push(w);
+    if (next !== undefined) next(slot);
+    else idle.push(slot);
   };
 
   return {
@@ -117,17 +128,23 @@ export async function createScanEngine(size = 2): Promise<ScanEngine> {
       // Decoded once per frame, for its size and the pixel checks (tesseract decodes the Blob itself).
       const bitmap = await createImageBitmap(image);
       const { width, height } = bitmap;
-      const worker = await acquire();
+      const slot = await acquire();
       try {
-        const read = await readPanel(bindOcr(worker, image, bitmap), width, height, parse, bindPixels(bitmap));
+        const read = await readPanel(
+          bindOcr(slot.worker, image, bitmap, slot.ocrCanvas),
+          width,
+          height,
+          parse,
+          bindPixels(bitmap, slot.pixelCanvas),
+        );
         return { ...read, width, height };
       } finally {
-        release(worker);
+        release(slot);
         bitmap.close();
       }
     },
     terminate: async () => {
-      await Promise.all(workers.map((w) => w.terminate()));
+      await Promise.all(slots.map((s) => s.worker.terminate()));
     },
   };
 }
@@ -139,21 +156,22 @@ export async function createScanEngine(size = 2): Promise<ScanEngine> {
  */
 export async function panelThumbnail(image: Blob, height = 320): Promise<string | null> {
   const frame = await createImageBitmap(image);
-  let r: ReturnType<typeof panelRect>;
+  const canvas = document.createElement('canvas');
   try {
-    r = panelRect(frame.width, frame.height, await locateUpgradeButton(bindPixels(frame), frame.width, frame.height));
+    const r = panelRect(frame.width, frame.height, await locateUpgradeButton(bindPixels(frame), frame.width, frame.height));
+    const targetHeight = Math.max(1, Math.round(height));
+    const targetWidth = Math.max(1, Math.round((r.width * targetHeight) / r.height));
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const ctx = canvas.getContext('2d');
+    if (ctx !== null) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'medium';
+      ctx.drawImage(frame, r.left, r.top, r.width, r.height, 0, 0, targetWidth, targetHeight);
+    }
   } finally {
     frame.close();
   }
-  const bitmap = await createImageBitmap(image, r.left, r.top, r.width, r.height, {
-    resizeHeight: height,
-    resizeQuality: 'medium',
-  });
-  const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
-  bitmap.close();
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.8));
   return blob === null ? null : URL.createObjectURL(blob);
 }

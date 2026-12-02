@@ -1,5 +1,5 @@
 import type { EchoDefData, SonataSetData } from '../data/schema.ts';
-import { canonical, matchVocab } from './match.ts';
+import { canonical, createVocabIndex, matchVocabIndex, type VocabIndex } from './match.ts';
 import { groupRows, type OcrWord } from './parse.ts';
 
 /**
@@ -36,13 +36,24 @@ export function showsGridBar(words: readonly OcrWord[]): boolean {
   return groupRows(words).some((row) => GRID_BAR_RE.test(canonical(row.text)));
 }
 
+const sonataVocabCache = new WeakMap<readonly SonataSetData[], VocabIndex<SonataSetData>>();
+
+function sonataVocabFor(sets: readonly SonataSetData[]): VocabIndex<SonataSetData> {
+  let index = sonataVocabCache.get(sets);
+  if (index === undefined) {
+    index = createVocabIndex(sets.map((s) => ({ text: s.name, value: s })));
+    sonataVocabCache.set(sets, index);
+  }
+  return index;
+}
+
 /**
  * Read the filter tag from the tag pass's words. A row matches when one
  * contiguous span of it is a Sonata name; the bar under the tag ("Sort by
  * Level", "Batch Manage") and grid-cell digits never are.
  */
 export function readFilterTag(words: readonly OcrWord[], sets: readonly SonataSetData[]): TagRead {
-  const vocab = sets.map((s) => ({ text: s.name, value: s }));
+  const vocab = sonataVocabFor(sets);
   const rows = groupRows(words);
   let gridBar = false;
   let leftover: string | null = null;
@@ -56,7 +67,7 @@ export function readFilterTag(words: readonly OcrWord[], sets: readonly SonataSe
     let best: { set: SonataSetData; exact: boolean; distance: number } | null = null;
     for (let i = 0; i < texts.length; i++) {
       for (let j = i + 1; j <= texts.length; j++) {
-        const m = matchVocab(texts.slice(i, j).join(' '), vocab, { maxDistance: 0.2, minMargin: 0.08 });
+        const m = matchVocabIndex(texts.slice(i, j).join(' '), vocab, { maxDistance: 0.2, minMargin: 0.08 });
         if (m.kind === 'exact') return { kind: 'set', sonataId: m.value.id, name: m.value.name, exact: true };
         if (m.kind === 'fuzzy' && (best === null || m.distance < best.distance)) best = { set: m.value, exact: false, distance: m.distance };
       }

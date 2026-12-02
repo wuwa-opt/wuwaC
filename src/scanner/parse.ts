@@ -1,5 +1,15 @@
 import type { CharacterData, EchoDefData, Snapshot, StatKey } from '../data/schema.ts';
-import { canonical, foldConfusables, levenshtein, matchVocab, type MatchResult, type VocabEntry } from './match.ts';
+import {
+  canonical,
+  createVocabIndex,
+  foldConfusables,
+  levenshtein,
+  matchExactIndex,
+  matchVocabIndex,
+  type MatchResult,
+  type VocabEntry,
+  type VocabIndex,
+} from './match.ts';
 import { readFilterTag, resolveSonata } from './sonata.ts';
 import {
   parseNumberToken,
@@ -209,6 +219,67 @@ export const STAT_LABELS: readonly VocabEntry<StatFamily>[] = [
   { text: 'Resonance Liberation DMG Bonus', value: { kind: 'single', stat: 'dmgBonus:liberation' } },
 ];
 
+const STAT_LABELS_INDEX = createVocabIndex(STAT_LABELS);
+
+interface SnapshotVocabs {
+  echoNames: VocabIndex<EchoDefData>;
+  phantomEchoNames: VocabIndex<EchoDefData> | null;
+  echoCanonical: readonly { def: EchoDefData; canonical: string }[];
+  sortedCharacterIds: readonly string[];
+}
+
+const snapshotVocabCache = new WeakMap<Snapshot, SnapshotVocabs>();
+
+function vocabsForSnapshot(snapshot: Snapshot): SnapshotVocabs {
+  let cached = snapshotVocabCache.get(snapshot);
+  if (cached === undefined) {
+    cached = {
+      echoNames: createVocabIndex(snapshot.echoDefs.map((d) => ({ text: d.name, value: d }))),
+      phantomEchoNames: null,
+      echoCanonical: snapshot.echoDefs.map((def) => ({ def, canonical: canonical(def.name) })),
+      sortedCharacterIds: snapshot.characters
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((c) => c.id),
+    };
+    snapshotVocabCache.set(snapshot, cached);
+  }
+  return cached;
+}
+
+function echoNameIndex(snapshot: Snapshot, phantom: boolean): VocabIndex<EchoDefData> {
+  const cached = vocabsForSnapshot(snapshot);
+  if (!phantom) return cached.echoNames;
+  if (cached.phantomEchoNames === null) {
+    cached.phantomEchoNames = createVocabIndex(
+      snapshot.echoDefs.flatMap((d) => [
+        { text: d.name, value: d },
+        { text: `Phantom: ${d.name}`, value: d },
+      ]),
+    );
+  }
+  return cached.phantomEchoNames;
+}
+
+interface CharacterVocabCache {
+  index: VocabIndex<CharacterData>;
+  canonical: readonly { char: CharacterData; canonical: string }[];
+}
+
+const characterVocabCache = new WeakMap<readonly CharacterData[], CharacterVocabCache>();
+
+function characterVocabFor(characters: readonly CharacterData[]): CharacterVocabCache {
+  let cached = characterVocabCache.get(characters);
+  if (cached === undefined) {
+    cached = {
+      index: createVocabIndex(characters.map((c) => ({ text: c.name, value: c }))),
+      canonical: characters.map((char) => ({ char, canonical: canonical(char.name) })),
+    };
+    characterVocabCache.set(characters, cached);
+  }
+  return cached;
+}
+
 /** Short labels need a tighter fuzzy bound: one wrong letter in "HP" is 50%. */
 const LABEL_MATCH = { maxDistance: 0.25, minMargin: 0.1 };
 
@@ -230,7 +301,7 @@ function scored<T>(m: MatchResult<T>): Scored<T> | null {
  * span's first word is also tried with 1–2 leading characters removed;
  * that only ever helps when the remainder is an exact vocab label.
  */
-function bestSpanMatch<T>(words: readonly string[], vocab: readonly VocabEntry<T>[], options = LABEL_MATCH): Scored<T> | null {
+function bestSpanMatch<T>(words: readonly string[], vocab: VocabIndex<T>, options = LABEL_MATCH): Scored<T> | null {
   let best: Scored<T> | null = null;
   const consider = (m: Scored<T> | null): void => {
     if (m === null) return;
@@ -242,13 +313,15 @@ function bestSpanMatch<T>(words: readonly string[], vocab: readonly VocabEntry<T
   for (let i = 0; i < words.length; i++) {
     for (let j = i + 1; j <= words.length; j++) {
       const span = words.slice(i, j);
-      const m = scored(matchVocab(span.join(' '), vocab, options));
-      consider(m === null ? null : { ...m, read: span.join(' ') });
+      const joined = span.join(' ');
+      const m = scored(matchVocabIndex(joined, vocab, options));
+      consider(m === null ? null : { ...m, read: joined });
       for (const cut of [1, 2]) {
         const head = span[0].slice(cut);
         if (canonical(head).length < 2) continue;
-        const m = matchVocab([head, ...span.slice(1)].join(' '), vocab, options);
-        if (m.kind === 'exact') consider(scored(m));
+        const cutText = span.length === 1 ? head : `${head} ${span.slice(1).join(' ')}`;
+        const exact = matchExactIndex(cutText, vocab);
+        if (exact !== null) consider(scored(exact));
       }
     }
   }
@@ -310,9 +383,8 @@ export function parsePanel(words: readonly OcrWord[], batch: ScanBatch, snapshot
   // approximately ("Phantom: Iceglint Dag"). They are only added when a
   // header row says "Phantom": doubling the list doubles the match cost.
   const phantom = header.some((r) => /\bphantom\b/.test(canonical(r.text)));
-  const nameVocab: VocabEntry<EchoDefData>[] = snapshot.echoDefs.flatMap((d) =>
-    phantom ? [{ text: d.name, value: d }, { text: `Phantom: ${d.name}`, value: d }] : [{ text: d.name, value: d }],
-  );
+  const nameVocab = echoNameIndex(snapshot, phantom);
+  const vocabs = vocabsForSnapshot(snapshot);
   let def: EchoDefData | null = null;
   let bestName: Scored<EchoDefData> | null = null;
   let nameIndex = -1;
@@ -329,7 +401,7 @@ export function parsePanel(words: readonly OcrWord[], batch: ScanBatch, snapshot
     // for "Nightmare: Dwarf Cassowary"). A long read that is the prefix
     // of exactly ONE name is offered for review — never accepted silently.
     for (const row of header) {
-      const prefix = uniquePrefixMatch(row.words.map((w) => w.text), snapshot.echoDefs);
+      const prefix = uniquePrefixMatch(row.words.map((w) => w.text), vocabs.echoCanonical);
       if (prefix !== null) {
         bestName = { value: prefix, text: prefix.name, distance: 1, exact: false };
         nameIndex = header.indexOf(row);
@@ -391,13 +463,13 @@ export function parsePanel(words: readonly OcrWord[], batch: ScanBatch, snapshot
     if (STOP_RE.test(row.text)) break;
     const prev = statRows[statRows.length - 1];
     const split = splitValue(row);
-    if (split !== null && (prev !== undefined || bestSpanMatch(split.labelWords, STAT_LABELS) !== null)) {
+    if (split !== null && (prev !== undefined || bestSpanMatch(split.labelWords, STAT_LABELS_INDEX) !== null)) {
       statRows.push(split);
     } else if (prev !== undefined && isWrapContinuation(row, prev)) {
       prev.labelWords.push(...row.words.map((w) => w.text));
       prev.bbox = { ...prev.bbox, y1: row.bbox.y1 };
       prev.lines += 1;
-    } else if (prev !== undefined && bestSpanMatch(row.words.map((w) => w.text), STAT_LABELS) !== null) {
+    } else if (prev !== undefined && bestSpanMatch(row.words.map((w) => w.text), STAT_LABELS_INDEX) !== null) {
       // A stat label whose value was not read: keep the row so it errors
       // (and gets re-read) instead of silently shortening the Echo.
       statRows.push({ labelWords: row.words.map((w) => w.text), valueText: '', bbox: row.bbox, lines: 1 });
@@ -411,7 +483,7 @@ export function parsePanel(words: readonly OcrWord[], batch: ScanBatch, snapshot
       return null;
     }
     const at: FlagRow = { bbox: row.bbox, lines: row.lines };
-    const label = bestSpanMatch(row.labelWords, STAT_LABELS);
+    const label = bestSpanMatch(row.labelWords, STAT_LABELS_INDEX);
     if (label === null) {
       flag(field, 'error', `stat label "${row.labelWords.join(' ')}" not recognized`, at);
       return null;
@@ -459,11 +531,7 @@ export function parsePanel(words: readonly OcrWord[], batch: ScanBatch, snapshot
   // Equipped by.
   let equippedTo: string | null = null;
   let equippedCandidates: string[] | undefined;
-  const everyone = (): string[] =>
-    snapshot.characters
-      .slice()
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((c) => c.id);
+  const everyone = (): string[] => [...vocabs.sortedCharacterIds];
   const equippedRow = rows.find((r) => /equipped\s*by/i.test(r.text));
   if (equippedRow !== undefined) {
     const who = equippedRow.text.replace(/^.*?equipped\s*by\s*/i, '');
@@ -539,13 +607,21 @@ function distinctEnough(m: Scored<EchoDefData>): boolean {
 /** Minimum canonical length for a prefix read to count as evidence. */
 const MIN_PREFIX = 10;
 
-function uniquePrefixMatch(words: readonly string[], defs: readonly EchoDefData[]): EchoDefData | null {
+function uniquePrefixMatch(words: readonly string[], defs: readonly { def: EchoDefData; canonical: string }[]): EchoDefData | null {
   for (let i = 0; i < words.length; i++) {
     for (let j = words.length; j > i; j--) {
       const needle = canonical(words.slice(i, j).join(' '));
       if (needle.length < MIN_PREFIX) break;
-      const hits = defs.filter((d) => canonical(d.name).startsWith(needle));
-      if (hits.length === 1) return hits[0];
+      let hit: EchoDefData | null = null;
+      let count = 0;
+      for (const entry of defs) {
+        if (entry.canonical.startsWith(needle)) {
+          hit = entry.def;
+          count += 1;
+          if (count > 1) break;
+        }
+      }
+      if (count === 1) return hit;
     }
   }
   return null;
@@ -565,12 +641,13 @@ type CharacterResolution =
 export function resolveCharacter(text: string, characters: readonly CharacterData[]): CharacterResolution {
   const needle = canonical(text);
   if (needle === '') return { kind: 'none' };
-  const vocab = characters.map((c) => ({ text: c.name, value: c }));
-  const m = matchVocab(text, vocab, { maxDistance: 0.2, minMargin: 0.08 });
+  const cached = characterVocabFor(characters);
+  const m = matchVocabIndex(text, cached.index, { maxDistance: 0.2, minMargin: 0.08 });
   if (m.kind === 'exact' || m.kind === 'fuzzy') {
     return { kind: 'one', id: m.value.id, name: m.value.name, exact: m.kind === 'exact' };
   }
-  const family = characters.filter((c) => canonical(c.name).startsWith(`${needle} `));
+  const prefix = `${needle} `;
+  const family = cached.canonical.filter((c) => c.canonical.startsWith(prefix)).map((c) => c.char);
   if (family.length === 1) return { kind: 'one', id: family[0].id, name: family[0].name, exact: false };
   if (family.length > 1) return { kind: 'many', ids: family.map((c) => c.id) };
   if (m.kind === 'ambiguous') return { kind: 'many', ids: m.candidates.map((c) => c.value.id) };

@@ -5,6 +5,7 @@ import type { ScanDraft } from '../scanner/draft.ts';
 import type { SyncPlan } from '../scanner/sync.ts';
 import { db } from './db.ts';
 import { useSnapshotStore } from './snapshotStore.ts';
+import { dismissToastScope, INVENTORY_UNDO_SCOPE } from '../ui/toasts.ts';
 
 /**
  * Form input for one Echo. The store derives identity: `id` is generated
@@ -50,9 +51,21 @@ export interface EchoDefIssue {
   message: string;
 }
 
+const echoDefMapCache = new WeakMap<readonly EchoDefData[], Map<string, EchoDefData>>();
+
+function lookupEchoDef(defs: readonly EchoDefData[], id: string): EchoDefData | undefined {
+  if (defs.length <= 4) return defs.find((d) => d.id === id);
+  let byId = echoDefMapCache.get(defs);
+  if (byId === undefined) {
+    byId = new Map(defs.map((d) => [d.id, d]));
+    echoDefMapCache.set(defs, byId);
+  }
+  return byId.get(id);
+}
+
 /** Check a row against its echo def. Empty = consistent. Tolerant reads use this; writes reject. */
 export function echoDefIssues(echo: Pick<OwnedEcho, 'echoDefId' | 'sonataId' | 'cost' | 'mainStat'>, defs: readonly EchoDefData[] = useSnapshotStore.getState().snapshot.echoDefs): EchoDefIssue[] {
-  const def = defs.find((d) => d.id === echo.echoDefId);
+  const def = lookupEchoDef(defs, echo.echoDefId);
   if (!def) {
     return [{ kind: 'orphan', message: `No echo definition matches ${JSON.stringify(echo.echoDefId)} — pick the real Echo to re-link.` }];
   }
@@ -222,6 +235,7 @@ export const useInventoryStore = create<InventoryState>()((set, get) => ({
   load: async () => {
     const echoes = await db.ownedEchoes.toArray();
     set((s) => ({ echoes, loaded: true, generation: s.generation + 1 }));
+    dismissToastScope(INVENTORY_UNDO_SCOPE);
   },
 
   addEcho: async (draft) => {

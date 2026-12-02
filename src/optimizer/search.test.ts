@@ -5,7 +5,8 @@ import type { OwnedEcho, RosterEntry, StatKey } from '../data/schema.ts';
 import { standardMob } from '../domain/damage.ts';
 import { resolveObjectiveSkill, scoreSheet } from '../domain/objectives.ts';
 import { computeStats } from '../domain/stats.ts';
-import { presetsForCharacter, presetToBlocks } from '../data/rotationPresets.ts';
+import { JIYAN_ROTATION_PRESETS } from '../data/rotationPreset-jiyan.ts';
+import { presetToBlocks } from '../data/rotationPresets.ts';
 import {
   costPatterns,
   mergeShardResults,
@@ -685,7 +686,7 @@ describe('exact search equivalence with the brute-force reference', () => {
   it('scores every build exactly as scoreSheet does (prepared scorer; rotation with team and windowed buffs, minStats)', () => {
     const rand = rng(20261030);
     const bases = computeStats({ character: jiyan, weapon: verdant, roster, echoes: [], sonataSets: allSets });
-    const blocks = presetToBlocks(presetsForCharacter('jiyan')[0]).map((b, i) => ({
+    const blocks = presetToBlocks(JIYAN_ROTATION_PRESETS[0]).map((b, i) => ({
       ...b,
       durationSeconds: 0.75,
       activeBuffIds: i % 4 === 0 ? ['verina'] : [],

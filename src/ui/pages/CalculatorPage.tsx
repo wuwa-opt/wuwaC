@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { parseEchoSkillHits } from '../../data/echoSkills.ts';
-import { findEchoDef } from '../../data/index.ts';
-import { presetsForCharacter, presetToBlocks } from '../../data/rotationPresets.ts';
+import { findCharacter, findEchoDef, findWeapon } from '../../data/index.ts';
+import {
+  getCachedPresetsForCharacter,
+  loadPresetsForCharacter,
+  presetToBlocks,
+  type RotationPreset,
+} from '../../data/rotationPresets.ts';
 import type { Snapshot } from '../../data/schema.ts';
 import { isBuffOnlySkill } from '../../domain/characterMods.ts';
 import type { CritMode } from '../../domain/damage.ts';
@@ -32,7 +38,68 @@ function defaultWeaponFor(snapshot: Snapshot, characterId: string): string {
 export function CalculatorPage() {
   const snapshot = useSnapshotStore((s) => s.snapshot);
   const ensureSnapshotLoaded = useSnapshotStore((s) => s.ensureLoaded);
-  const calc = useCalculatorStore();
+  // Subscribe only to fields rendered by CalculatorPage (excluding
+  // `minStatTexts`, which belongs to RotationOptimizer) so typing in
+  // minimum-stat boxes does not re-render the whole page.
+  const calc = useCalculatorStore(
+    useShallow((s) => ({
+      characterId: s.characterId,
+      level: s.level,
+      ascension: s.ascension,
+      resonanceChain: s.resonanceChain,
+      forteLevels: s.forteLevels,
+      weaponId: s.weaponId,
+      weaponLevel: s.weaponLevel,
+      weaponRank: s.weaponRank,
+      weaponAscension: s.weaponAscension,
+      forteUnlockedIds: s.forteUnlockedIds,
+      enemyKind: s.enemyKind,
+      enemyLevel: s.enemyLevel,
+      enemyBaseRES: s.enemyBaseRES,
+      rotationTime: s.rotationTime,
+      echoIds: s.echoIds,
+      rosterSourceId: s.rosterSourceId,
+      blocks: s.blocks,
+      buffs: s.buffs,
+      globalBuffIds: s.globalBuffIds,
+      crit: s.crit,
+      resonanceMode: s.resonanceMode,
+      draftSource: s.draftSource,
+      setCharacterId: s.setCharacterId,
+      setLevel: s.setLevel,
+      setAscension: s.setAscension,
+      setResonanceChain: s.setResonanceChain,
+      setForteLevel: s.setForteLevel,
+      setWeaponId: s.setWeaponId,
+      setWeaponLevel: s.setWeaponLevel,
+      setWeaponRank: s.setWeaponRank,
+      setWeaponAscension: s.setWeaponAscension,
+      setForteUnlockedIds: s.setForteUnlockedIds,
+      setEnemyKind: s.setEnemyKind,
+      setEnemyLevel: s.setEnemyLevel,
+      setEnemyBaseRES: s.setEnemyBaseRES,
+      setRotationTime: s.setRotationTime,
+      setEchoSlot: s.setEchoSlot,
+      resetFromRoster: s.resetFromRoster,
+      addBlock: s.addBlock,
+      addBlocks: s.addBlocks,
+      removeBlock: s.removeBlock,
+      moveBlock: s.moveBlock,
+      setBlockForte: s.setBlockForte,
+      setBlockStatusStacks: s.setBlockStatusStacks,
+      setBlockConviction: s.setBlockConviction,
+      setBlockKitState: s.setBlockKitState,
+      toggleBlockBuff: s.toggleBlockBuff,
+      setBlockDuration: s.setBlockDuration,
+      addBuff: s.addBuff,
+      removeBuff: s.removeBuff,
+      toggleGlobalBuff: s.toggleGlobalBuff,
+      setBuffWindow: s.setBuffWindow,
+      clearBuffWindow: s.clearBuffWindow,
+      setCrit: s.setCrit,
+      setResonanceMode: s.setResonanceMode,
+    })),
+  );
   const rosterEntries = useRosterStore((s) => s.entries);
   const rosterLoaded = useRosterStore((s) => s.loaded);
   const loadRoster = useRosterStore((s) => s.load);
@@ -46,6 +113,7 @@ export function CalculatorPage() {
   const [teamWarnings, setTeamWarnings] = useState<string[]>([]);
   const [presetId, setPresetId] = useState('');
   const [presetMessages, setPresetMessages] = useState<string[]>([]);
+  const [loadedPresets, setLoadedPresets] = useState<{ characterId: string; presets: RotationPreset[] } | null>(null);
 
   useEffect(() => {
     if (!rosterLoaded) void loadRoster();
@@ -65,7 +133,7 @@ export function CalculatorPage() {
     if (!pickedTeam) return;
     const resolved = resolveTeamBuffs(
       pickedTeam,
-      (id) => snapshot.characters.find((c) => c.id === id)?.name ?? null,
+      (id) => findCharacter(snapshot, id)?.name ?? null,
       Object.fromEntries(rosterEntries.map((e) => [e.characterId, e.resonanceChain])),
     );
     setTeamWarnings(resolved.warnings);
@@ -78,55 +146,88 @@ export function CalculatorPage() {
     }
   };
 
-  const character = snapshot.characters.find((c) => c.id === calc.characterId);
-  const charPresets = character ? presetsForCharacter(character.id) : [];
+  const character = findCharacter(snapshot, calc.characterId);
+  const cachedPresets = character ? getCachedPresetsForCharacter(character.id) : undefined;
+  useEffect(() => {
+    const id = character?.id;
+    if (!id || cachedPresets !== undefined) return;
+    let active = true;
+    void loadPresetsForCharacter(id).then((presets) => {
+      if (active) setLoadedPresets({ characterId: id, presets });
+    });
+    return () => {
+      active = false;
+    };
+  }, [character?.id, cachedPresets]);
+  const charPresets =
+    character === undefined
+      ? []
+      : (cachedPresets ?? (loadedPresets?.characterId === character.id ? loadedPresets.presets : []));
   const pickedPreset = charPresets.find((p) => p.id === presetId) ?? null;
 
   const handleLoadPreset = (): void => {
     if (!character || !pickedPreset) return;
     const messages: string[] = [];
-    let added = 0;
+    const validSpecs = [];
     for (const spec of presetToBlocks(pickedPreset)) {
       // Snapshot drift must skip loudly: a stale block would throw in scoring.
       if (isBlockStale(character, { ...spec, id: 'preset-load-check' })) {
         messages.push(`skipped stale step ${JSON.stringify(spec.motionName || spec.skillId)}`);
         continue;
       }
-      calc.addBlock(spec);
-      added += 1;
+      validSpecs.push(spec);
     }
-    messages.unshift(`Loaded ${added} blocks from ${pickedPreset.label} (${pickedPreset.sourceName}).`);
+    if (validSpecs.length > 0) calc.addBlocks(validSpecs);
+    messages.unshift(`Loaded ${validSpecs.length} blocks from ${pickedPreset.label} (${pickedPreset.sourceName}).`);
     setPresetMessages(messages);
   };
-  const weapon = snapshot.weapons.find((w) => w.id === calc.weaponId);
-  const scorable = character?.skills.filter((s) => s.motionValues.length > 0) ?? [];
+  const weapon = findWeapon(snapshot, calc.weaponId);
+  const scorable = useMemo(
+    () => character?.skills.filter((s) => s.motionValues.length > 0) ?? [],
+    [character],
+  );
   // Jiyan's outro is damage (coordinated lance), not a buff carrier — it
   // belongs in neither list (its fixed MV ignores forte levels).
-  const buffOnly = character?.skills.filter((s) => isBuffOnlySkill(character.id, s)) ?? [];
+  const buffOnly = useMemo(
+    () => character?.skills.filter((s) => isBuffOnlySkill(character.id, s)) ?? [],
+    [character],
+  );
   /** Pistols resonators use pistols: the list filters, mismatches warn and block scoring. */
-  const usableWeapons = character
-    ? snapshot.weapons.filter((w) => w.weaponType === character.weaponType)
-    : snapshot.weapons;
+  const usableWeapons = useMemo(
+    () => (character ? snapshot.weapons.filter((w) => w.weaponType === character.weaponType) : snapshot.weapons),
+    [character, snapshot.weapons],
+  );
   const weaponMismatch =
     character !== undefined && weapon !== undefined && weapon.weaponType !== character.weaponType;
 
-  const characterName = (id: string): string =>
-    snapshot.characters.find((c) => c.id === id)?.name ?? id;
-  const echoById = new Map(echoes.map((e) => [e.id, e]));
-  const picked = calc.echoIds.map((id) => (id === null ? null : (echoById.get(id) ?? null)));
+  const characterName = (id: string): string => findCharacter(snapshot, id)?.name ?? id;
+  const echoById = useMemo(() => new Map(echoes.map((e) => [e.id, e])), [echoes]);
+  const echoOptions = useMemo(
+    () =>
+      echoes.map((e) => (
+        <option key={e.id} value={e.id}>
+          {`${e.label ?? findEchoDef(snapshot, e.echoDefId)?.name ?? e.echoDefId} (cost ${e.cost})`}
+        </option>
+      )),
+    [echoes, snapshot],
+  );
+  const picked = useMemo(
+    () => calc.echoIds.map((id) => (id === null ? null : (echoById.get(id) ?? null))),
+    [calc.echoIds, echoById],
+  );
   // Slot-1 echo skill for the rotation's "add Echo skill" panel (only slot
   // 1's skill is usable in combat — reference doc §2).
-  const mainEchoSkill = (() => {
-    const first = picked[0];
-    if (!first) return null;
-    const def = findEchoDef(snapshot, first.echoDefId);
+  const firstPicked = picked[0];
+  const mainEchoSkill = useMemo(() => {
+    if (!firstPicked) return null;
+    const def = findEchoDef(snapshot, firstPicked.echoDefId);
     if (!def?.skillDescription) return null;
     return {
       echoName: def.name,
       cooldown: def.skillCooldown,
       hits: parseEchoSkillHits(def.skillDescription),
     };
-  })();
+  }, [firstPicked, snapshot]);
   const costTotal = picked.reduce((sum, e) => sum + (e?.cost ?? 0), 0);
   const pickedIds = picked.filter((e) => e !== null).map((e) => e.id);
   const hasDuplicates = new Set(pickedIds).size !== pickedIds.length;
@@ -477,11 +578,7 @@ export function CalculatorPage() {
                   className={`${selectClass} mt-0.5`}
                 >
                   <option value="">Empty</option>
-                  {echoes.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {`${e.label ?? findEchoDef(snapshot, e.echoDefId)?.name ?? e.echoDefId} (cost ${e.cost})`}
-                    </option>
-                  ))}
+                  {echoOptions}
                 </select>
               </div>
             ))}

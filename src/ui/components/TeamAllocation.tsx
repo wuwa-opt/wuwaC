@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { findCharacter } from '../../data/index.ts';
 import type { Build, OwnedEcho, Snapshot, Team } from '../../data/schema.ts';
 import type { ResonanceMode } from '../../domain/characterMods.ts';
 import { teamPriority } from '../../domain/teams.ts';
@@ -95,7 +96,8 @@ export function TeamAllocation({
   }, [rosterLoaded, loadRoster]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const characterName = (id: string): string => snapshot.characters.find((c) => c.id === id)?.name ?? id;
+  const characterName = (id: string): string => findCharacter(snapshot, id)?.name ?? id;
+  const echoById = useMemo(() => new Map(echoes.map((e) => [e.id, e])), [echoes]);
   const parsedMinLevel = Number(minLevel.trim());
   const minLevelValid = Number.isInteger(parsedMinLevel) && parsedMinLevel >= 0 && parsedMinLevel <= 25;
 
@@ -389,7 +391,6 @@ export function TeamAllocation({
                 m.best !== null && baselineScore !== null && baselineScore > 0
                   ? ((m.best.score - baselineScore) / baselineScore) * 100
                   : null;
-              const echoById = new Map(echoes.map((e) => [e.id, e]));
               return (
                 <li key={m.characterId} className="border-2 border-line bg-canvas px-4 py-3">
                   <p className="text-xs text-fog tnum">{`Priority ${index + 1} · ${name}`}</p>

@@ -1,9 +1,9 @@
-import { findEchoDef } from '../data/index.ts';
+import { findEchoDef, findSonataSet } from '../data/index.ts';
 import type { Build, OwnedEcho, Snapshot } from '../data/schema.ts';
 import { echoRollValue } from '../domain/rollValue.ts';
 
 export function sonataName(snapshot: Snapshot, sonataId: string): string {
-  return snapshot.sonataSets.find((s) => s.id === sonataId)?.name ?? sonataId;
+  return findSonataSet(snapshot, sonataId)?.name ?? sonataId;
 }
 
 /** Nickname first, then the real def name, then the raw id (orphans). */
@@ -13,8 +13,8 @@ export function echoDisplayName(snapshot: Snapshot, echo: OwnedEcho): string {
 }
 
 /** Echoes of an own build that are no longer in the inventory, per slot (slot 1 first). */
-export function missingSlots(build: Build, inventory: readonly OwnedEcho[]): number[] {
-  const owned = new Set(inventory.map((e) => e.id));
+export function missingSlots(build: Build, inventory: readonly OwnedEcho[] | ReadonlySet<string>): number[] {
+  const owned: ReadonlySet<string> = Array.isArray(inventory) ? new Set(inventory.map((e) => e.id)) : (inventory as ReadonlySet<string>);
   return build.echoIds.flatMap((id, slot) => (owned.has(id) ? [] : [slot]));
 }
 

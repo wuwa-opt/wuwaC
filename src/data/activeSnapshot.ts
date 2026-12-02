@@ -158,28 +158,37 @@ export async function readCachedSnapshot(
   }
 }
 
-/**
- * Validate + persist a snapshot to the cache. Throws on invalid input and
- * writes nothing — invalid data is never cached.
- */
-export async function writeCachedSnapshot(
-  snapshot: Snapshot,
+async function writeValidatedCachedSnapshot(
+  validated: Snapshot,
+  checksum: string,
   writeRow: (row: { checksum: string; payload: Snapshot }) => Promise<void> = async (row) => {
     await db.gamedataCache.put({
       id: SNAPSHOT_CACHE_ID,
-      fetchedAt: snapshot.fetchedAt,
+      fetchedAt: validated.fetchedAt,
       provider: 'encore.moe',
-      snapshotVersion: snapshot.snapshotVersion,
+      snapshotVersion: validated.snapshotVersion,
       checksum: row.checksum,
       payload: row.payload,
     });
   },
   memo: ValidationMemo | null = defaultValidationMemo(),
 ): Promise<void> {
-  const validated = snapshotSchema.parse(snapshot);
-  const checksum = checksumJson(JSON.stringify(validated));
   await writeRow({ checksum, payload: validated });
   rememberValidated(memo, checksum);
+}
+
+/**
+ * Validate + persist a snapshot to the cache. Throws on invalid input and
+ * writes nothing — invalid data is never cached.
+ */
+export async function writeCachedSnapshot(
+  snapshot: Snapshot,
+  writeRow?: (row: { checksum: string; payload: Snapshot }) => Promise<void>,
+  memo: ValidationMemo | null = defaultValidationMemo(),
+): Promise<void> {
+  const validated = snapshotSchema.parse(snapshot);
+  const checksum = checksumJson(JSON.stringify(validated));
+  await writeValidatedCachedSnapshot(validated, checksum, writeRow, memo);
 }
 
 /** Pure selection step of the fallback order: usable cache wins, else bundled. */
@@ -367,6 +376,6 @@ export async function refreshActiveSnapshot(
   if (candidate.snapshotVersion !== manifest.snapshotVersion || candidate.fetchedAt !== manifest.fetchedAt) {
     throw new SnapshotRefreshError('invalid', 'game-data payload does not match its manifest');
   }
-  await writeCachedSnapshot(candidate, deps.writeRow);
+  await writeValidatedCachedSnapshot(candidate, manifest.checksum, deps.writeRow);
   return { status: 'updated', snapshot: candidate };
 }

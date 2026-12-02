@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { buildSchema, type Build } from '../data/schema.ts';
 import { effectiveMinStats, type MinStats } from '../optimizer/minStats.ts';
 import { db } from './db.ts';
+import { dismissToastScope, LIBRARY_UNDO_SCOPE } from '../ui/toasts.ts';
 
 /** Draft for a new build: everything except generated id/timestamp. */
 export type BuildDraft = Omit<Build, 'id' | 'updatedAt'>;
@@ -66,6 +67,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   load: async () => {
     const builds = await db.builds.toArray();
     set((s) => ({ builds, loaded: true, generation: s.generation + 1 }));
+    dismissToastScope(LIBRARY_UNDO_SCOPE);
   },
 
   saveBuild: async (draft) => {

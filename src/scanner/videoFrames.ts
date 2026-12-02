@@ -47,6 +47,8 @@ export const VIDEO_SAMPLE_FPS = 10;
 export const PLAYBACK_RATE = 4;
 /** Largest allowed distance between samples (video seconds) before seeking fills the gap. */
 export const MAX_SAMPLE_GAP = 0.25;
+/** Minimum wall-clock interval between `onProgress` ticks (avoids ~40 Hz UI churn). */
+const PROGRESS_INTERVAL_MS = 100;
 
 export interface VideoScanOptions {
   fps?: number;
@@ -298,6 +300,7 @@ export async function scanVideo(file: File, options: VideoScanOptions): Promise<
     const segmenter = createSegmenter();
     let segments = 0;
     let lastT = Number.NEGATIVE_INFINITY;
+    let lastProgressAt = Number.NEGATIVE_INFINITY;
     // Emissions are chained so frames reach the caller in video order.
     let emitted: Promise<void> = Promise.resolve();
     const emit = (segment: Segment): void => {
@@ -318,7 +321,13 @@ export async function scanVideo(file: File, options: VideoScanOptions): Promise<
       if (closed !== null) emit(closed);
       if (capture) paintScanFrame(pickCtx, video, width, height, button);
       lastT = t;
-      onProgress?.(t, duration);
+      if (onProgress !== undefined) {
+        const now = performance.now();
+        if (now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
+          lastProgressAt = now;
+          onProgress(t, duration);
+        }
+      }
     };
     const seekSample = async (t: number): Promise<void> => {
       await seek(video, t, signal);

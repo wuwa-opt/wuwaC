@@ -1,5 +1,5 @@
 import bundledSnapshotJson from './generated/snapshot.json?raw';
-import type { Snapshot } from './schema.ts';
+import type { CharacterData, EchoDefData, Snapshot, SonataSetData, WeaponData } from './schema.ts';
 
 /**
  * Data layer entry point.
@@ -36,32 +36,68 @@ export function loadBundledSnapshot(): Snapshot {
   return cached;
 }
 
+interface SnapshotIndex {
+  characters: Map<string, CharacterData>;
+  weapons: Map<string, WeaponData>;
+  sonataSets: Map<string, SonataSetData>;
+  echoDefs: Map<string, EchoDefData>;
+}
+
+const snapshotIndices = new WeakMap<Snapshot, SnapshotIndex>();
+
+function indexFor(snapshot: Snapshot): SnapshotIndex {
+  let idx = snapshotIndices.get(snapshot);
+  if (idx === undefined) {
+    idx = {
+      characters: new Map(snapshot.characters.map((c) => [c.id, c])),
+      weapons: new Map(snapshot.weapons.map((w) => [w.id, w])),
+      sonataSets: new Map(snapshot.sonataSets.map((s) => [s.id, s])),
+      echoDefs: new Map(snapshot.echoDefs.map((e) => [e.id, e])),
+    };
+    snapshotIndices.set(snapshot, idx);
+  }
+  return idx;
+}
+
+/** O(1) non-throwing lookup helpers over a validated snapshot. */
+export function findCharacter(snapshot: Snapshot, id: string): CharacterData | undefined {
+  return indexFor(snapshot).characters.get(id);
+}
+
+export function findWeapon(snapshot: Snapshot, id: string): WeaponData | undefined {
+  return indexFor(snapshot).weapons.get(id);
+}
+
+export function findSonataSet(snapshot: Snapshot, id: string): SonataSetData | undefined {
+  return indexFor(snapshot).sonataSets.get(id);
+}
+
+/** Non-throwing companion for orphan detection (legacy/manual rows). */
+export function findEchoDef(snapshot: Snapshot, id: string): EchoDefData | undefined {
+  return indexFor(snapshot).echoDefs.get(id);
+}
+
 /** Look up helpers over the validated snapshot. */
-export function getCharacter(snapshot: Snapshot, id: string) {
-  const found = snapshot.characters.find((c) => c.id === id);
+export function getCharacter(snapshot: Snapshot, id: string): CharacterData {
+  const found = findCharacter(snapshot, id);
   if (found === undefined) throw new Error(`unknown character: ${JSON.stringify(id)}`);
   return found;
 }
 
-export function getWeapon(snapshot: Snapshot, id: string) {
-  const found = snapshot.weapons.find((w) => w.id === id);
+export function getWeapon(snapshot: Snapshot, id: string): WeaponData {
+  const found = findWeapon(snapshot, id);
   if (found === undefined) throw new Error(`unknown weapon: ${JSON.stringify(id)}`);
   return found;
 }
 
-export function getSonataSet(snapshot: Snapshot, id: string) {
-  const found = snapshot.sonataSets.find((s) => s.id === id);
+export function getSonataSet(snapshot: Snapshot, id: string): SonataSetData {
+  const found = findSonataSet(snapshot, id);
   if (found === undefined) throw new Error(`unknown sonata set: ${JSON.stringify(id)}`);
   return found;
 }
 
-export function getEchoDef(snapshot: Snapshot, id: string) {
-  const found = snapshot.echoDefs.find((e) => e.id === id);
+export function getEchoDef(snapshot: Snapshot, id: string): EchoDefData {
+  const found = findEchoDef(snapshot, id);
   if (found === undefined) throw new Error(`unknown echo: ${JSON.stringify(id)}`);
   return found;
-}
-
-/** Non-throwing companion for orphan detection (legacy/manual rows). */
-export function findEchoDef(snapshot: Snapshot, id: string) {
-  return snapshot.echoDefs.find((e) => e.id === id);
 }

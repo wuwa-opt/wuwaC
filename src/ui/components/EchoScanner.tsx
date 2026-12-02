@@ -1,4 +1,6 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { findCharacter, findEchoDef, findSonataSet } from '../../data/index.ts';
 import type { Snapshot } from '../../data/schema.ts';
 import { SCAN_ORIGIN } from '../../scanner/draft.ts';
 import { reviewRows, summarize, type ReviewRow } from '../../scanner/review.ts';
@@ -43,8 +45,29 @@ const STATE_CLASS: Record<ReviewRow['state'], string> = {
 
 function name(snapshot: Snapshot, kind: 'echo' | 'sonata' | 'character', id: string | null): string {
   if (id === null) return '—';
-  const list = kind === 'echo' ? snapshot.echoDefs : kind === 'sonata' ? snapshot.sonataSets : snapshot.characters;
-  return list.find((x) => x.id === id)?.name ?? id;
+  if (kind === 'echo') return findEchoDef(snapshot, id)?.name ?? id;
+  if (kind === 'sonata') return findSonataSet(snapshot, id)?.name ?? id;
+  return findCharacter(snapshot, id)?.name ?? id;
+}
+
+/** Leaf banner for live video progress so progress ticks never re-render the scan list. */
+function VideoProgressBanner() {
+  const video = useScanStore((s) => s.video);
+  const cancelVideo = useScanStore((s) => s.cancelVideo);
+  if (video === null) return null;
+  return (
+    <Alert tone="info" role="status" className="mt-4">
+      <span className="flex flex-wrap items-center justify-between gap-2">
+        <span>
+          {`Scanning ${video.fileName}: ${video.t.toFixed(1)} / ${video.duration > 0 ? video.duration.toFixed(1) : '…'} s · ${video.found} ${video.found === 1 ? 'Echo' : 'Echoes'} found`}
+          <span className="block text-xs text-fog">Keep this page open and in front: the scan pauses while it&apos;s hidden.</span>
+        </span>
+        <button type="button" onClick={cancelVideo} className={`${btnGhost} ${btnSm}`}>
+          Cancel
+        </button>
+      </span>
+    </Alert>
+  );
 }
 
 /** Pre-fill the Echo form with whatever was read, so a fix is a small edit. */
@@ -75,18 +98,34 @@ export function EchoScanner({ onClose, onApplied }: { onClose: () => void; onApp
     items,
     engine,
     engineError,
-    video,
+    hasVideo,
     lastVideo,
     setBatch,
     addImages,
     addVideo,
-    cancelVideo,
     setEquipped,
     setOverride,
     setInclude,
     remove,
     clear,
-  } = useScanStore();
+  } = useScanStore(
+    useShallow((s) => ({
+      batch: s.batch,
+      items: s.items,
+      engine: s.engine,
+      engineError: s.engineError,
+      hasVideo: s.video !== null,
+      lastVideo: s.lastVideo,
+      setBatch: s.setBatch,
+      addImages: s.addImages,
+      addVideo: s.addVideo,
+      setEquipped: s.setEquipped,
+      setOverride: s.setOverride,
+      setInclude: s.setInclude,
+      remove: s.remove,
+      clear: s.clear,
+    })),
+  );
   const [fixing, setFixing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -94,12 +133,15 @@ export function EchoScanner({ onClose, onApplied }: { onClose: () => void; onApp
   const [toDelete, setToDelete] = useState<ReadonlySet<string>>(new Set());
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const rows = reviewRows(items, owned);
-  const summary = summarize(rows);
+  const rows = useMemo(() => reviewRows(items, owned), [items, owned]);
+  const summary = useMemo(() => summarize(rows), [rows]);
   // A long scan on a phone must not stop because the screen went to sleep.
-  useScreenWakeLock(video !== null || summary.reading > 0);
-  const { plan, notSeen, bagged, overfull } = planSync(rows, owned, toDelete);
-  const baggedFrom = new Map(bagged.map((b) => [b.id, b.from]));
+  useScreenWakeLock(hasVideo || summary.reading > 0);
+  const { plan, notSeen, bagged, overfull } = useMemo(
+    () => planSync(rows, owned, toDelete),
+    [rows, owned, toDelete],
+  );
+  const baggedFrom = useMemo(() => new Map(bagged.map((b) => [b.id, b.from])), [bagged]);
   const deletes = plan.remove.length;
   const updates = plan.upgrade.length + plan.equip.length;
   const applyLabel =
@@ -112,7 +154,21 @@ export function EchoScanner({ onClose, onApplied }: { onClose: () => void; onApp
         ]
           .filter((x) => x !== null)
           .join(' · ')}`;
-  const inBatch = rows.filter((r) => (r.draft?.sonataId ?? r.item.parse?.echo.sonataId) === batch.sonataId).length;
+  const inBatch = useMemo(
+    () => rows.filter((r) => (r.draft?.sonataId ?? r.item.parse?.echo.sonataId) === batch.sonataId).length,
+    [rows, batch.sonataId],
+  );
+
+  const handleToggleFix = useCallback((id: string) => {
+    setFixing((cur) => (cur === id ? null : id));
+  }, []);
+  const handleFixed = useCallback(
+    (id: string, equippedTo: string | null, draft: EchoFormDraft) => {
+      setOverride(id, { ...draft, equippedTo });
+      setFixing(null);
+    },
+    [setOverride],
+  );
 
   const add = (files: FileList | File[] | null): void => {
     const picked = Array.from(files ?? []);
@@ -253,20 +309,8 @@ export function EchoScanner({ onClose, onApplied }: { onClose: () => void; onApp
           </div>
         </div>
 
-        {video !== null && (
-          <Alert tone="info" role="status" className="mt-4">
-            <span className="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                {`Scanning ${video.fileName}: ${video.t.toFixed(1)} / ${video.duration > 0 ? video.duration.toFixed(1) : '…'} s · ${video.found} ${video.found === 1 ? 'Echo' : 'Echoes'} found`}
-                <span className="block text-xs text-fog">Keep this page open and in front: the scan pauses while it&apos;s hidden.</span>
-              </span>
-              <button type="button" onClick={cancelVideo} className={`${btnGhost} ${btnSm}`}>
-                Cancel
-              </button>
-            </span>
-          </Alert>
-        )}
-        {lastVideo !== null && video === null && (
+        <VideoProgressBanner />
+        {lastVideo !== null && !hasVideo && (
           <Alert tone={lastVideo.error !== null ? 'danger' : 'info'} role="status" className="mt-4">
             {[
               `${lastVideo.fileName}: ${lastVideo.found} Echo ${lastVideo.found === 1 ? 'panel' : 'panels'} found`,
@@ -330,14 +374,11 @@ export function EchoScanner({ onClose, onApplied }: { onClose: () => void; onApp
                   row={row}
                   snapshot={snapshot}
                   fixing={fixing === row.item.id}
-                  onFix={() => setFixing(fixing === row.item.id ? null : row.item.id)}
-                  onFixed={(draft) => {
-                    setOverride(row.item.id, { ...draft, equippedTo: row.item.parse?.echo.equippedTo ?? null });
-                    setFixing(null);
-                  }}
-                  onInclude={(v) => setInclude(row.item.id, v)}
-                  onEquip={(id) => setEquipped(row.item.id, id)}
-                  onRemove={() => remove(row.item.id)}
+                  onFix={handleToggleFix}
+                  onFixed={handleFixed}
+                  onInclude={setInclude}
+                  onEquip={setEquipped}
+                  onRemove={remove}
                 />
               ))}
             </ul>
@@ -420,7 +461,7 @@ export function EchoScanner({ onClose, onApplied }: { onClose: () => void; onApp
   );
 }
 
-function ScanRow({
+const ScanRow = memo(function ScanRow({
   index,
   row,
   snapshot,
@@ -436,11 +477,11 @@ function ScanRow({
   row: ReviewRow;
   snapshot: Snapshot;
   fixing: boolean;
-  onFix: () => void;
-  onFixed: (draft: EchoFormDraft) => void;
-  onInclude: (include: boolean) => void;
-  onEquip: (characterId: string | null) => void;
-  onRemove: () => void;
+  onFix: (id: string) => void;
+  onFixed: (id: string, equippedTo: string | null, draft: EchoFormDraft) => void;
+  onInclude: (id: string, include: boolean) => void;
+  onEquip: (id: string, characterId: string | null) => void;
+  onRemove: (id: string) => void;
 }) {
   const { item, draft, state } = row;
   const echo = item.parse?.echo;
@@ -524,7 +565,7 @@ function ScanRow({
                   Equipped by
                   <select
                     value=""
-                    onChange={(e) => onEquip(e.target.value === '-' ? null : e.target.value)}
+                    onChange={(e) => onEquip(item.id, e.target.value === '-' ? null : e.target.value)}
                     className={`${inputClass} w-auto min-h-7 py-0.5 text-xs`}
                   >
                     <option value="" disabled>
@@ -560,26 +601,31 @@ function ScanRow({
                 type="checkbox"
                 checked={row.included}
                 disabled={draft === null}
-                onChange={(e) => onInclude(e.target.checked)}
+                onChange={(e) => onInclude(item.id, e.target.checked)}
               />
               {row.change === 'update' ? 'Update' : 'Add'}
             </label>
           )}
           {item.status === 'done' && (
-            <button type="button" onClick={onFix} className={`${btnGhost} ${btnSm}`}>
+            <button type="button" onClick={() => onFix(item.id)} className={`${btnGhost} ${btnSm}`}>
               {fixing ? 'Cancel' : state === 'fix' ? 'Fix' : 'Edit'}
             </button>
           )}
-          <button type="button" onClick={onRemove} className={`${btnGhost} ${btnSm}`}>
+          <button type="button" onClick={() => onRemove(item.id)} className={`${btnGhost} ${btnSm}`}>
             Remove
           </button>
         </div>
       </div>
       {fixing && (
         <div className="mt-3 border-t-2 border-line-strong pt-3">
-          <EchoForm key={item.id} initial={formValues(row)} submitLabel="Use these values" onSubmit={(d) => onFixed(d)} />
+          <EchoForm
+            key={item.id}
+            initial={formValues(row)}
+            submitLabel="Use these values"
+            onSubmit={(d) => onFixed(item.id, item.parse?.echo.equippedTo ?? null, d)}
+          />
         </div>
       )}
     </li>
   );
-}
+});

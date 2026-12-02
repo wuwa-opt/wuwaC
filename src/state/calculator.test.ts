@@ -103,6 +103,28 @@ describe('calculator store', () => {
     expect(s.globalBuffIds).toEqual([buff.id]);
   });
 
+  it('addBlocks appends multiple blocks in a single store notification', () => {
+    freshState();
+    let notifications = 0;
+    const unsub = useCalculatorStore.subscribe(() => {
+      notifications += 1;
+    });
+    try {
+      const added = useCalculatorStore.getState().addBlocks([
+        { skillId: 's1', motionName: 'M1', forteLevel: 10, activeBuffIds: [] },
+        { skillId: 's2', motionName: 'M2', forteLevel: 9, activeBuffIds: [] },
+        { skillId: 's3', motionName: 'M3', forteLevel: 8, activeBuffIds: [] },
+      ]);
+      expect(added).toHaveLength(3);
+      expect(notifications).toBe(1);
+      expect(useCalculatorStore.getState().blocks.map((b) => b.skillId)).toEqual(['s1', 's2', 's3']);
+      expect(useCalculatorStore.getState().addBlocks([])).toEqual([]);
+      expect(notifications).toBe(1);
+    } finally {
+      unsub();
+    }
+  });
+
   it('drops rotation blocks on cross-character roster refills only', () => {
     freshState();
     useCalculatorStore.getState().resetFromRoster(entry);

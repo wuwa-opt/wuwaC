@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { movedShareUrl } from '../../site.ts';
 import { useAppStore } from '../../state/store.ts';
-import { downloadBackup } from '../download.ts';
 import { movedTarget } from '../movedMode.ts';
 import { btnOutline, btnPrimary } from './classes.ts';
 import { Alert } from './ui.tsx';
@@ -22,6 +21,7 @@ export function MovedBanner() {
 
   const handleExport = async (): Promise<void> => {
     try {
+      const { downloadBackup } = await import('../download.ts');
       await downloadBackup();
       setState({ kind: 'done' });
     } catch (err) {

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { canonical, foldConfusables, levenshtein, matchVocab, normalizedDistance } from './match.ts';
+import {
+  canonical,
+  createVocabIndex,
+  foldConfusables,
+  levenshtein,
+  matchExactIndex,
+  matchVocab,
+  matchVocabIndex,
+  normalizedDistance,
+} from './match.ts';
 
 describe('canonical', () => {
   it('lowercases and turns punctuation runs into single spaces', () => {
@@ -73,5 +82,17 @@ describe('confusable glyphs', () => {
     const v = [{ text: 'Ilo', value: 'a' }, { text: 'lIo', value: 'b' }];
     // "110" folds to "iio", as do both entries: a tie, reported as ambiguous.
     expect(matchVocab('110', v).kind).toBe('ambiguous');
+    expect(matchExactIndex('110', createVocabIndex(v))).toBeNull();
+  });
+
+  it('matchExactIndex resolves exact and unique-folded hits in O(1) without matching fuzzy reads', () => {
+    const idx = createVocabIndex([
+      { text: 'Iuno', value: 'iuno' },
+      { text: 'Crit. Rate', value: 'cr' },
+    ]);
+    expect(matchExactIndex('luno', idx)).toEqual({ kind: 'exact', value: 'iuno', text: 'Iuno' });
+    expect(matchExactIndex('crit rate', idx)).toEqual({ kind: 'exact', value: 'cr', text: 'Crit. Rate' });
+    expect(matchExactIndex('Crit. Rale', idx)).toBeNull();
+    expect(matchVocabIndex('Crit. Rale', idx)).toEqual({ kind: 'fuzzy', value: 'cr', text: 'Crit. Rate', distance: 1 / 9 });
   });
 });

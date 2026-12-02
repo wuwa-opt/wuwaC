@@ -1,5 +1,4 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { downloadBackup } from '../download.ts';
 import { btnOutline, btnPrimary } from './classes.ts';
 
 type BackupState = 'idle' | 'busy' | 'done' | { failed: string };
@@ -35,6 +34,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: u
   private handleBackup = async (): Promise<void> => {
     this.setState({ backup: 'busy' });
     try {
+      const { downloadBackup } = await import('../download.ts');
       await downloadBackup();
       this.setState({ backup: 'done' });
     } catch (err) {

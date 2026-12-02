@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadBundledSnapshot } from '../data/index.ts';
-import { presetsForCharacter, presetToBlocks } from '../data/rotationPresets.ts';
+import { JIYAN_ROTATION_PRESETS } from '../data/rotationPreset-jiyan.ts';
+import { presetToBlocks } from '../data/rotationPresets.ts';
 import type { OwnedEcho, RosterEntry, StatKey } from '../data/schema.ts';
 import { standardMob } from '../domain/damage.ts';
 import type { ObjectiveSpec } from '../domain/objectives.ts';
@@ -183,7 +184,7 @@ describe('dominance pruning soundness (seeded property)', () => {
     };
     const rotationDpr: ObjectiveSpec = {
       kind: 'rotation-dpr',
-      blocks: presetToBlocks(presetsForCharacter('jiyan')[0]),
+      blocks: presetToBlocks(JIYAN_ROTATION_PRESETS[0]),
       buffs: [],
       globalBuffIds: [],
       crit: 'expected',

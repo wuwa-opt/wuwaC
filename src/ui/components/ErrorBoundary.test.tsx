@@ -32,7 +32,12 @@ describe('ErrorBoundary', () => {
       expect(blob).toBeInstanceOf(Blob);
       return 'blob:backup';
     });
-    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const RealURL = globalThis.URL;
+    class StubURL extends RealURL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = vi.fn();
+    }
+    vi.stubGlobal('URL', StubURL);
     const downloads: string[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       downloads.push(this.download);

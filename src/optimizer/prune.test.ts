@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadBundledSnapshot } from '../data/index.ts';
-import { presetsForCharacter, presetToBlocks } from '../data/rotationPresets.ts';
+import { JIYAN_ROTATION_PRESETS } from '../data/rotationPreset-jiyan.ts';
+import { presetToBlocks } from '../data/rotationPresets.ts';
 import type { ObjectiveSpec, OwnedEcho, StatKey } from '../data/schema.ts';
 import { maxSameCostInCombo, pruneDominated, pruneInputs, relevantStatsForObjective, statPolarity } from './prune.ts';
 
@@ -290,7 +291,7 @@ describe('relevantStatsForObjective', () => {
       const jiyan = charById('jiyan');
       const spec: ObjectiveSpec = {
         kind: 'rotation-dpr',
-        blocks: presetToBlocks(presetsForCharacter('jiyan')[0]),
+        blocks: presetToBlocks(JIYAN_ROTATION_PRESETS[0]),
         buffs: [],
         globalBuffIds: [],
         crit: 'expected',

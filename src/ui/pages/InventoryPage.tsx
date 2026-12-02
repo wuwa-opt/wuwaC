@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   exportKameraEchoes,
   KAMERA_ORIGIN,
@@ -6,6 +6,7 @@ import {
   parseKameraEchoFile,
   type KameraImportResult,
 } from '../../data/kamera.ts';
+import { findEchoDef, findSonataSet } from '../../data/index.ts';
 import type { OwnedEcho } from '../../data/schema.ts';
 import { findUnusedEchoes } from '../../optimizer/unused.ts';
 import { echoDefIssues, useInventoryStore, type ScanApplied } from '../../state/inventory.ts';
@@ -13,7 +14,6 @@ import { useLibraryStore } from '../../state/library.ts';
 import { seedInventory } from '../../state/seed.ts';
 import { useSnapshotStore } from '../../state/snapshotStore.ts';
 import { EchoForm, type EchoFormValues } from '../components/EchoForm.tsx';
-import { EchoScanner } from '../components/EchoScanner.tsx';
 import { EchoStatus } from '../components/EchoStatus.tsx';
 import { EchoTable } from '../components/EchoTable.tsx';
 import { Mascot } from '../components/Mascot.tsx';
@@ -32,6 +32,10 @@ import { MAX_KAMERA_BYTES, readTextFile } from '../readFile.ts';
 
 /** Echo rows rendered per batch (see `useIncrementalCount`). */
 const ECHO_LIST_STEP = 30;
+
+const EchoScanner = lazy(() =>
+  import('../components/EchoScanner.tsx').then((m) => ({ default: m.EchoScanner })),
+);
 
 function toFormValues(echo: OwnedEcho): EchoFormValues {
   return {
@@ -185,10 +189,8 @@ export function InventoryPage() {
     return tags;
   }, [usage, usageFilter]);
 
-  const defName = (echoDefId: string): string =>
-    snapshot.echoDefs.find((d) => d.id === echoDefId)?.name ?? echoDefId;
-  const setName = (sonataId: string): string =>
-    snapshot.sonataSets.find((s) => s.id === sonataId)?.name ?? sonataId;
+  const defName = (echoDefId: string): string => findEchoDef(snapshot, echoDefId)?.name ?? echoDefId;
+  const setName = (sonataId: string): string => findSonataSet(snapshot, sonataId)?.name ?? sonataId;
 
   const handleFile = async (file: File | undefined): Promise<void> => {
     if (!file) return;
@@ -305,16 +307,27 @@ export function InventoryPage() {
       .catch((err: unknown) => setTransferError(err instanceof Error ? err.message : 'Delete failed.'));
   };
 
-  const lockedCount = echoes.filter((e) => e.locked === true).length;
-  const flagged = echoes.filter((e) => echoDefIssues(e, snapshot.echoDefs).length > 0);
+  const lockedCount = useMemo(() => echoes.filter((e) => e.locked === true).length, [echoes]);
+  const flagged = useMemo(
+    () => echoes.filter((e) => echoDefIssues(e, snapshot.echoDefs).length > 0),
+    [echoes, snapshot.echoDefs],
+  );
+  const summaryText = useMemo(
+    () => inventorySummary({ loaded, echoes, flagged: flagged.length }),
+    [loaded, echoes, flagged.length],
+  );
   const activeUsageFilter: UsageFilter = usage === null ? 'all' : usageFilter;
   const filtering = sonataFilter !== '' || costFilter !== null || activeUsageFilter !== 'all';
-  const visible = filterByUsage(
-    echoes.filter(
-      (e) => (sonataFilter === '' || e.sonataId === sonataFilter) && (costFilter === null || e.cost === costFilter),
-    ),
-    usage ?? new Map(),
-    activeUsageFilter,
+  const visible = useMemo(
+    () =>
+      filterByUsage(
+        echoes.filter(
+          (e) => (sonataFilter === '' || e.sonataId === sonataFilter) && (costFilter === null || e.cost === costFilter),
+        ),
+        usage ?? new Map(),
+        activeUsageFilter,
+      ),
+    [echoes, sonataFilter, costFilter, usage, activeUsageFilter],
   );
   const filterKey = `${sonataFilter}|${costFilter ?? ''}|${activeUsageFilter}`;
   const { count: listedCount, more: showMoreEchoes, sentinelRef: listEndRef } = useIncrementalCount(
@@ -322,16 +335,29 @@ export function InventoryPage() {
     filterKey,
     ECHO_LIST_STEP,
   );
-  const fodderShown = activeUsageFilter === 'fodder' ? visible.map((e) => e.id) : [];
+  const listedEchoes = useMemo(
+    () => (listedCount < visible.length ? visible.slice(0, listedCount) : visible),
+    [visible, listedCount],
+  );
+  const fodderShown = useMemo(
+    () => (activeUsageFilter === 'fodder' ? visible.map((e) => e.id) : []),
+    [activeUsageFilter, visible],
+  );
   const confirming = fodderConfirm !== null && fodderConfirm.filterKey === filterKey ? fodderConfirm : null;
-  const selected = visible.find((e) => e.id === selectedId) ?? null;
+  const selected = useMemo(
+    () => (selectedId === null ? null : (visible.find((e) => e.id === selectedId) ?? null)),
+    [visible, selectedId],
+  );
   const sheetOpen = narrow && selected !== null && !editorOpen;
-  const countByCost = new Map<number, number>();
-  for (const echo of echoes) countByCost.set(echo.cost, (countByCost.get(echo.cost) ?? 0) + 1);
-  const countBySonata = new Map<string, number>();
-  for (const echo of echoes) {
-    countBySonata.set(echo.sonataId, (countBySonata.get(echo.sonataId) ?? 0) + 1);
-  }
+  const { countByCost, countBySonata } = useMemo(() => {
+    const byCost = new Map<number, number>();
+    const bySonata = new Map<string, number>();
+    for (const echo of echoes) {
+      byCost.set(echo.cost, (byCost.get(echo.cost) ?? 0) + 1);
+      bySonata.set(echo.sonataId, (bySonata.get(echo.sonataId) ?? 0) + 1);
+    }
+    return { countByCost: byCost, countBySonata: bySonata };
+  }, [echoes]);
 
   return (
     // While the sheet is up, room at the end so the last rows can scroll above it.
@@ -434,10 +460,18 @@ export function InventoryPage() {
       )}
 
       {scanning && (
-        <EchoScanner
-          onClose={() => setScanning(false)}
-          onApplied={pushScanUndoToast}
-        />
+        <Suspense
+          fallback={
+            <Window title="Scan Echoes" className="mt-6">
+              <Skeleton lines={4} />
+            </Window>
+          }
+        >
+          <EchoScanner
+            onClose={() => setScanning(false)}
+            onApplied={pushScanUndoToast}
+          />
+        </Suspense>
       )}
 
       {preview !== null && (
@@ -551,7 +585,7 @@ export function InventoryPage() {
         <div className="mt-6 flex flex-col gap-6 sm:mt-8 max-md:contents lg:flex-row lg:items-center">
           <div className="flex min-w-0 flex-1 items-center gap-4 max-md:order-last max-md:mt-8 sm:gap-6">
             <Mascot />
-            <SpeechBubble text={inventorySummary({ loaded, echoes, flagged: flagged.length })} />
+            <SpeechBubble text={summaryText} />
           </div>
           <div className="grid grid-cols-3 gap-4 max-md:mt-5 sm:flex sm:flex-wrap" role="group" aria-label="Filter by cost">
             {([1, 3, 4] as const).map((cost) => {
@@ -702,7 +736,7 @@ export function InventoryPage() {
           ) : (
             <>
             <EchoTable
-              echoes={listedCount < visible.length ? visible.slice(0, listedCount) : visible}
+              echoes={listedEchoes}
               snapshot={snapshot}
               usageTags={usageTags}
               selectedId={selected?.id ?? null}

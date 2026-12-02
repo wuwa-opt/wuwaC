@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CharacterData,
   OwnedEcho,
@@ -121,13 +121,18 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
   const runCounter = useRef(0);
   useEffect(() => () => runRef.current?.cancel(), []);
 
-  const echoLabels = new Map(echoes.map((e) => [e.id, e.label ?? e.echoDefId]));
+  const echoLabels = useMemo(() => new Map(echoes.map((e) => [e.id, e.label ?? e.echoDefId])), [echoes]);
   const parsedMinLevel = Number(minLevel.trim());
   const minLevelValid = Number.isInteger(parsedMinLevel) && parsedMinLevel >= 0 && parsedMinLevel <= 25;
-  const candidates = selectCandidates(echoes, character.id, {
-    excludeEquippedElsewhere: excludeEquipped,
-    minLevel: minLevelValid ? parsedMinLevel : 0,
-  });
+  const effectiveMinLevel = minLevelValid ? parsedMinLevel : 0;
+  const candidates = useMemo(
+    () =>
+      selectCandidates(echoes, character.id, {
+        excludeEquippedElsewhere: excludeEquipped,
+        minLevel: effectiveMinLevel,
+      }),
+    [echoes, character.id, excludeEquipped, effectiveMinLevel],
+  );
   const activeMins = MIN_STAT_FIELDS.filter(({ stat }) => (minTexts[stat]?.trim() ?? '') !== '').length;
   const tooFew = echoes.length < 5;
   const tooFewCandidates = candidates.length < 5;

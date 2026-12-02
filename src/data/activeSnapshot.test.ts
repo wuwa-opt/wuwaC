@@ -364,13 +364,22 @@ describe('refreshActiveSnapshot (same-origin publication)', () => {
     return failure as SnapshotRefreshError;
   }
 
-  it('adopts and persists a strictly newer publication', async () => {
+  it('adopts and persists a strictly newer publication without double-validating', async () => {
     const candidate = tinySnapshot('2026-10-01T00:00:00.000Z');
     const { publication, fetched, written, deps } = serve(candidate);
-    const outcome = await refreshActiveSnapshot(active, deps);
-    expect(outcome).toEqual({ status: 'updated', snapshot: candidate });
-    expect(fetched).toEqual([publication.manifest.path]);
-    expect(written).toEqual([candidate]);
+    const parseSpy = vi.spyOn(snapshotSchema, 'parse');
+    const safeParseSpy = vi.spyOn(snapshotSchema, 'safeParse');
+    try {
+      const outcome = await refreshActiveSnapshot(active, deps);
+      expect(outcome).toEqual({ status: 'updated', snapshot: candidate });
+      expect(fetched).toEqual([publication.manifest.path]);
+      expect(written).toEqual([candidate]);
+      expect(safeParseSpy).toHaveBeenCalledTimes(1);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+      safeParseSpy.mockRestore();
+    }
   });
 
   it('keeps serving current data for same-time and older publications, without downloading the payload', async () => {

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { findCharacter, findSonataSet } from '../../data/index.ts';
 import { TEAM_BUFFS } from '../../data/teamBuffs.ts';
 import { teamSonataCoverage } from '../../domain/teams.ts';
 import { useInventoryStore } from '../../state/inventory.ts';
@@ -15,6 +16,19 @@ import type { MarkedEquipped } from '../components/MarkEquipped.tsx';
 import { TeamAllocation } from '../components/TeamAllocation.tsx';
 import { SuggestInput } from '../components/SuggestInput.tsx';
 import { Alert, AttributeDot, EmptyState, PageHeader, Window } from '../components/ui.tsx';
+
+const TEAM_BUFFS_BY_CHAR = (() => {
+  const map = new Map<string, (typeof TEAM_BUFFS)[number][]>();
+  for (const entry of TEAM_BUFFS) {
+    let list = map.get(entry.characterId);
+    if (list === undefined) {
+      list = [];
+      map.set(entry.characterId, list);
+    }
+    list.push(entry);
+  }
+  return map;
+})();
 
 export function TeamsPage() {
   const teams = useTeamStore((s) => s.teams);
@@ -44,10 +58,22 @@ export function TeamsPage() {
     void ensureSnapshotLoaded();
   }, [ensureSnapshotLoaded]);
 
-  const characterName = (id: string): string =>
-    snapshot.characters.find((c) => c.id === id)?.name ?? id;
-  const sonataNameOf = (id: string): string =>
-    snapshot.sonataSets.find((s) => s.id === id)?.name ?? id;
+  const characterName = (id: string): string => findCharacter(snapshot, id)?.name ?? id;
+
+  const characterSuggestions = useMemo(
+    () =>
+      snapshot.characters.map((c) => ({
+        value: c.id,
+        label: c.name,
+        hint: `${c.attribute} · ${c.id}`,
+      })),
+    [snapshot.characters],
+  );
+
+  const coverageByTeamId = useMemo(() => {
+    const sonataNameOf = (id: string): string => findSonataSet(snapshot, id)?.name ?? id;
+    return new Map(teams.map((team) => [team.id, teamSonataCoverage(echoes, team, sonataNameOf)]));
+  }, [teams, echoes, snapshot]);
 
   /** Toast with an Undo that deletes exactly the builds just saved (in memory only). */
   const offerUndoSave = (teamName: string, rows: readonly { id: string }[]): void => {
@@ -155,11 +181,7 @@ export function TeamsPage() {
             id={`team-member-${i + 1}`}
             label={`Member ${i + 1}`}
             value={members[i]}
-            suggestions={snapshot.characters.map((c) => ({
-              value: c.id,
-              label: c.name,
-              hint: `${c.attribute} · ${c.id}`,
-            }))}
+            suggestions={characterSuggestions}
             onChange={(next) => setMembers((prev) => prev.map((m, j) => (j === i ? next : m)))}
           />
         ))}
@@ -183,7 +205,7 @@ export function TeamsPage() {
         ) : (
           <ul className="space-y-3">
             {teams.map((team) => {
-              const coverage = teamSonataCoverage(echoes, team, sonataNameOf);
+              const coverage = coverageByTeamId.get(team.id)!;
               return (
                 <li key={team.id} className="animate-tt-fade px-card bg-panel p-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -198,8 +220,8 @@ export function TeamsPage() {
                   </div>
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {coverage.members.map((member) => {
-                      const provided = TEAM_BUFFS.filter((e) => e.characterId === member.characterId);
-                      const memberCharacter = snapshot.characters.find((c) => c.id === member.characterId);
+                      const provided = TEAM_BUFFS_BY_CHAR.get(member.characterId) ?? [];
+                      const memberCharacter = findCharacter(snapshot, member.characterId);
                       return (
                         <div key={member.characterId} className="border-2 border-line bg-canvas p-3">
                           <div className="flex items-center gap-1.5">

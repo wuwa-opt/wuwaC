@@ -812,7 +812,7 @@ describe('InventoryPage: scanning', () => {
       render(<><InventoryPage /><ToastHost /></>);
       await screen.findByText(/no echoes yet/i);
       await user.click(screen.getByRole('button', { name: 'Scan from game' }));
-      await user.upload(screen.getByLabelText(/echo screenshots/i), [new File(['x'], '2026-10-16_16-56-49.png', { type: 'image/png' })]);
+      await user.upload(await screen.findByLabelText(/echo screenshots/i), [new File(['x'], '2026-10-16_16-56-49.png', { type: 'image/png' })]);
       await user.click(await screen.findByRole('button', { name: 'Add 1 echo' }));
 
       expect(await screen.findByText('Scan: added 1 echo.')).toBeInTheDocument();

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { findCharacter, findWeapon } from '../../data/index.ts';
 import type { Build, SharedBuild } from '../../data/schema.ts';
 import { useCalculatorStore } from '../../state/calculator.ts';
 import { useInventoryStore } from '../../state/inventory.ts';
@@ -144,10 +145,12 @@ export function BuildsPage() {
     }
   };
 
+  const ownedEchoIds = useMemo(() => new Set(inventory.map((e) => e.id)), [inventory]);
+
   // Loads an unsaved Calculator draft; the roster is never written. The link
   // stays pending, so coming back to Builds still offers Save / Dismiss.
   const handleOptimize = (payload: SharedBuild): void => {
-    const character = snapshot.characters.find((c) => c.id === payload.character.id);
+    const character = findCharacter(snapshot, payload.character.id);
     if (!character) return;
     const draft = sharedCalculatorDraft(payload, character);
     loadSharedDraft(draft);
@@ -160,11 +163,9 @@ export function BuildsPage() {
     setActiveSection('calculator');
   };
 
-  const characterName = (id: string): string =>
-    snapshot.characters.find((c) => c.id === id)?.name ?? id;
+  const characterName = (id: string): string => findCharacter(snapshot, id)?.name ?? id;
 
-  const weaponName = (id: string): string =>
-    snapshot.weapons.find((w) => w.id === id)?.name ?? id;
+  const weaponName = (id: string): string => findWeapon(snapshot, id)?.name ?? id;
 
   const handleExport = (): void => {
     downloadBlob(new Blob([serializeBuilds(builds)], { type: 'application/json' }), 'wuwa-builds.json');
@@ -313,7 +314,7 @@ export function BuildsPage() {
           <div className="flex flex-wrap items-center gap-3">
             <GameIcon
               name={characterName(shared.build.characterId)}
-              iconUrl={snapshot.characters.find((c) => c.id === shared.build.characterId)?.iconUrl}
+              iconUrl={findCharacter(snapshot, shared.build.characterId)?.iconUrl}
             />
             <dl className="min-w-0 flex-1 basis-52 text-sm">
               <dt className="sr-only">Name</dt>
@@ -365,14 +366,14 @@ export function BuildsPage() {
               const own = !isReferenceBuild(build);
               const open = expanded[build.id] === true;
               // Only judged once the inventory is in; before that nothing is "missing".
-              const missing = own && inventoryLoaded ? missingSlots(build, inventory) : [];
+              const missing = own && inventoryLoaded ? missingSlots(build, ownedEchoIds) : [];
               return (
               <li key={build.id} className="animate-tt-fade row-sweep px-card bg-panel px-4 py-3 transition-terminal">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex min-w-0 flex-1 basis-52 items-center gap-3">
                     <GameIcon
                       name={characterName(build.characterId)}
-                      iconUrl={snapshot.characters.find((c) => c.id === build.characterId)?.iconUrl}
+                      iconUrl={findCharacter(snapshot, build.characterId)?.iconUrl}
                     />
                     <div className="min-w-0">
                       <p className="truncate font-display text-xl leading-tight font-semibold text-ink">{build.name}</p>

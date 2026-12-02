@@ -35,7 +35,8 @@ import { MAIN_STAT_RANGES, SECONDARY_MAIN_STAT_MAX, SUB_STAT_TIERS } from '../sr
 import { MAIN_STAT_POOLS, SUBSTAT_POOL } from '../src/data/placeholders.ts';
 import { snapshotSchema, type Snapshot } from '../src/data/schema.ts';
 import type { OwnedEcho, StatKey } from '../src/data/schema.ts';
-import { presetsForCharacter, presetToBlocks } from '../src/data/rotationPresets.ts';
+import { JIYAN_ROTATION_PRESETS } from '../src/data/rotationPreset-jiyan.ts';
+import { presetToBlocks } from '../src/data/rotationPresets.ts';
 import { standardMob } from '../src/domain/damage.ts';
 import {
   mergeShardResults,
@@ -234,7 +235,7 @@ function benchCase(snapshot: Snapshot, kind: InventoryKind, n: number): { data: 
         process.env.OBJECTIVE === 'rotation'
           ? {
               kind: 'rotation-dpr',
-              blocks: presetToBlocks(presetsForCharacter('jiyan')[0]),
+              blocks: presetToBlocks(JIYAN_ROTATION_PRESETS[0]),
               buffs: [],
               globalBuffIds: [],
               crit: 'expected',

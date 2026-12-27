@@ -192,6 +192,16 @@ describe('library store', () => {
     expect(await db.builds.count()).toBe(0);
   });
 
+  it('deduplicates against another tab and within the same batch', async () => {
+    const saved = await useLibraryStore.getState().saveBuild(draft);
+    await db.builds.add({ ...saved, id: 'remote', name: 'Remote' });
+    const fresh = { ...saved, id: 'fresh' };
+    expect(await useLibraryStore.getState().importBuilds([fresh, { ...saved, id: 'remote' }, fresh]))
+      .toEqual({ added: 1, skipped: 2 });
+    expect(await db.builds.count()).toBe(3);
+    expect((await db.builds.get('remote'))?.name).toBe('Remote');
+  });
+
   it('importBuilds skips id collisions', async () => {
     const saved = await useLibraryStore.getState().saveBuild(draft);
     const result = await useLibraryStore.getState().importBuilds([
@@ -288,7 +298,7 @@ describe('reference builds (saved share links)', () => {
       exportedAt: '2026-10-21T00:00:00.000Z',
       tables: { ownedEchoes: [], roster: [], builds: [ref], teams: [] },
     };
-    expect(BACKUP_VERSION).toBe(1);
+    expect(BACKUP_VERSION).toBe(2);
     expect(parseBackup(backup).tables.builds[0].reference).toEqual(payload);
   });
 });

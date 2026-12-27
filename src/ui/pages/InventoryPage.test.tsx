@@ -681,6 +681,13 @@ describe('InventoryPage', () => {
         await db.builds.add(build);
       });
 
+      it.each(['build', 'equipment', 'lock'])('aborts all deletes on a persisted %s change', async (change) => {
+        if (change === 'build') await db.builds.update(build.id, { echoIds: ['s1', 's2', 's3', 's4', 'spare2'] });
+        else await db.ownedEchoes.update('spare2', change === 'lock' ? { locked: true } : { equippedTo: 'jiyan' });
+        await expect(useInventoryStore.getState().removeEchoes(['spare', 'spare2'], 'safe-fodder')).rejects.toThrow(/list changed/);
+        expect(await db.ownedEchoes.count()).toBe(8);
+      });
+
       it('is only offered under the Safe fodder filter', async () => {
         const user = userEvent.setup();
         render(<><InventoryPage /><ToastHost /></>);

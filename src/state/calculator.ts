@@ -5,7 +5,7 @@ import { DEFAULT_ENEMY_LEVEL, DEFAULT_ENEMY_RES } from '../domain/enemy.ts';
 import { maxStatusStacks } from '../domain/negativeStatus.ts';
 import type { ActionBlock, RotationBuff } from '../domain/rotation.ts';
 import { blockStartTimes } from '../domain/rotation.ts';
-import { attributeSchema, type RosterEntry, type StatKey } from '../data/schema.ts';
+import { attributeSchema, type OwnedEcho, type RosterEntry, type StatKey } from '../data/schema.ts';
 import type { SharedCalculatorDraft } from './share.ts';
 
 /**
@@ -131,6 +131,7 @@ interface CalculatorState {
    * every other input here, and never touches the roster.
    */
   draftSource: string | null;
+  comparisonEchoes: OwnedEcho[] | null;
   /**
    * The Calculator's Minimum stats boxes as typed (% text, `''`/absent = no
    * minimum). Session-local like every other input; the Calculator reads and
@@ -170,6 +171,7 @@ export const useCalculatorStore = create<CalculatorState>()((set) => ({
   crit: 'expected',
   resonanceMode: null,
   draftSource: null,
+  comparisonEchoes: null,
   minStatTexts: {},
   setMinStatTexts: (texts) => set({ minStatTexts: texts }),
 
@@ -189,6 +191,7 @@ export const useCalculatorStore = create<CalculatorState>()((set) => ({
       // Node ids differ per character — stale unlocks would gate the wrong nodes.
       forteUnlockedIds: id === s.characterId ? s.forteUnlockedIds : null,
       rosterSourceId: '',
+      comparisonEchoes: id === s.characterId ? s.comparisonEchoes : null,
       draftSource: id === s.characterId ? s.draftSource : null,
     })),
   setResonanceMode: (mode) => set({ resonanceMode: mode }),
@@ -395,6 +398,7 @@ export const useCalculatorStore = create<CalculatorState>()((set) => ({
       forteUnlockedIds: entry.forteUnlockedIds ?? null,
       rosterSourceId: entry.characterId,
       draftSource: null,
+      comparisonEchoes: null,
       // Same-character refills keep the rotation; a new character's skills
       // invalidate every block (same rule as setCharacterId).
       blocks: entry.characterId === s.characterId ? s.blocks : [],
@@ -423,6 +427,7 @@ export const useCalculatorStore = create<CalculatorState>()((set) => ({
       crit: 'expected',
       resonanceMode: null,
       draftSource: null,
+      comparisonEchoes: null,
       minStatTexts: {},
     }),
 
@@ -460,6 +465,7 @@ export const useCalculatorStore = create<CalculatorState>()((set) => ({
         rosterSourceId: '',
         echoIds: [...EMPTY_SLOTS] as EchoSlots,
         draftSource: draft.sourceName,
+        comparisonEchoes: draft.comparisonEchoes ?? null,
         ...rotation,
       };
     }),

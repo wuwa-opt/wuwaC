@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { findEchoDef } from '../data/index.ts';
 import { ownedEchoSchema, type EchoDefData, type OwnedEcho } from '../data/schema.ts';
+import { findUnusedEchoes } from '../optimizer/unused.ts';
 import type { ScanDraft } from '../scanner/draft.ts';
 import type { SyncPlan } from '../scanner/sync.ts';
 import { db } from './db.ts';
@@ -28,6 +29,21 @@ export type EchoDraft = Omit<OwnedEcho, 'id' | 'origin' | 'equippedTo'> & {
  * keeps the fields the form never shows: `id`, `origin`, `equippedTo`, `locked`.
  */
 export type EchoFormDraft = Omit<EchoDraft, 'equippedTo' | 'locked'>;
+
+/** Fields the form can overwrite, in a stable order for comparing a draft's starting row. */
+function formFields(e: EchoFormDraft): EchoFormDraft {
+  return {
+    echoDefId: e.echoDefId,
+    sonataId: e.sonataId,
+    cost: e.cost,
+    rarity: e.rarity,
+    level: e.level,
+    mainStat: e.mainStat,
+    substats: e.substats,
+    ...(e.label !== undefined ? { label: e.label } : {}),
+    ...(e.secondMainStat !== undefined ? { secondMainStat: e.secondMainStat } : {}),
+  };
+}
 
 /**
  * An edit's substats, with each one's stored `rolls` carried over when it is
@@ -148,7 +164,7 @@ interface InventoryState {
    * same stat and value as a stored one keeps its `rolls` (the form never
    * shows them); a changed value or a new stat has none.
    */
-  replaceEcho: (id: string, fields: EchoFormDraft) => Promise<OwnedEcho>;
+  replaceEcho: (id: string, fields: EchoFormDraft, original?: OwnedEcho) => Promise<OwnedEcho>;
   /** Delete one Echo; resolves to the exact row removed (for undo). Throws on an unknown or locked id. */
   removeEcho: (id: string) => Promise<OwnedEcho>;
   /**
@@ -157,7 +173,7 @@ interface InventoryState {
    * Echoes are skipped (never deleted). State is only touched after the
    * transaction commits.
    */
-  removeEchoes: (ids: readonly string[]) => Promise<OwnedEcho[]>;
+  removeEchoes: (ids: readonly string[], mode?: 'safe-fodder') => Promise<OwnedEcho[]>;
   /**
    * Lock or unlock Echoes in one Dexie transaction. Resolves to the rows that
    * changed; unknown ids and Echoes already in that state are ignored.
@@ -245,25 +261,26 @@ export const useInventoryStore = create<InventoryState>()((set, get) => ({
     return row;
   },
 
-  replaceEcho: async (id, fields) => {
-    const existing = get().echoes.find((e) => e.id === id);
-    if (!existing) throw new Error(`unknown echo: ${JSON.stringify(id)}`);
-    assertDefConsistent(fields);
-    // The kept fields come from the stored row alone: a stray key on `fields`
-    // (the type forbids them, a cast would not) can neither set nor clear them.
-    // An absent optional field is cleared, not stored as `undefined`.
-    const edited: Record<string, unknown> = Object.fromEntries(
-      Object.entries(fields).filter(([key, value]) => value !== undefined && !['id', 'origin', 'equippedTo', 'locked'].includes(key)),
-    );
-    const row = ownedEchoSchema.parse({
-      ...edited,
-      substats: keepRolls(fields.substats, existing.substats),
-      id,
-      origin: existing.origin,
-      equippedTo: existing.equippedTo,
-      ...(existing.locked === true ? { locked: true } : {}),
+  replaceEcho: async (id, fields, original) => {
+    const before = original ?? get().echoes.find((e) => e.id === id);
+    const row = await db.transaction('rw', db.ownedEchoes, async () => {
+      const existing = await db.ownedEchoes.get(id);
+      if (!existing || !before) throw new Error(`unknown echo: ${JSON.stringify(id)}`);
+      if (before.id !== id || JSON.stringify(formFields(before)) !== JSON.stringify(formFields(existing))) {
+        throw new Error('This Echo changed while you were editing it. Reload the inventory and review the changes before saving.');
+      }
+      assertDefConsistent(fields);
+      const row = ownedEchoSchema.parse({
+        ...formFields(fields),
+        substats: keepRolls(fields.substats, existing.substats),
+        id,
+        origin: existing.origin,
+        equippedTo: existing.equippedTo,
+        ...(existing.locked === true ? { locked: true } : {}),
+      });
+      await db.ownedEchoes.put(row);
+      return row;
     });
-    await db.ownedEchoes.put(row);
     set((s) => ({ echoes: s.echoes.map((e) => (e.id === id ? row : e)) }));
     return row;
   },
@@ -276,9 +293,20 @@ export const useInventoryStore = create<InventoryState>()((set, get) => ({
     throw new Error(`unknown echo: ${JSON.stringify(id)}`);
   },
 
-  removeEchoes: async (ids) => {
+  removeEchoes: async (ids, mode) => {
     const wanted = [...new Set(ids)];
-    const removed = await db.transaction('rw', db.ownedEchoes, async () => {
+    const tables = mode ? [db.ownedEchoes, db.builds] : [db.ownedEchoes];
+    const removed = await db.transaction('rw', tables, async () => {
+      if (mode === 'safe-fodder') {
+        const usage = findUnusedEchoes({
+          echoes: await db.ownedEchoes.toArray(),
+          builds: await db.builds.toArray(),
+          characters: useSnapshotStore.getState().snapshot.characters,
+        });
+        if (wanted.some((id) => usage.get(id)?.status !== 'fodder')) {
+          throw new Error('The safe-fodder list changed. Nothing was deleted. Reload and review it again.');
+        }
+      }
       const found = (await db.ownedEchoes.bulkGet(wanted)).filter(
         (row): row is OwnedEcho => row !== undefined && !row.locked,
       );

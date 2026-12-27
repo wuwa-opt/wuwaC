@@ -55,8 +55,8 @@ export interface VideoScanOptions {
   signal?: AbortSignal;
   /** Called after each sample with the video time reached. */
   onProgress?: (t: number, duration: number) => void;
-  /** One frame per settled panel, in video order. */
-  onFrame: (frame: File, segment: Segment) => void;
+  /** Resolve when the frame has been consumed, so playback can limit pending PNGs. */
+  onFrame: (frame: File, segment: Segment) => void | Promise<void>;
 }
 
 export interface VideoScanResult {
@@ -174,6 +174,7 @@ function timeLabel(t: number): string {
 }
 
 function whenVisible(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (!document.hidden) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const cleanup = (): void => {
@@ -194,7 +195,7 @@ function whenVisible(signal?: AbortSignal): Promise<void> {
   });
 }
 
-type PhaseEnd = { kind: 'ended' } | { kind: 'gap'; to: number } | { kind: 'hidden' };
+type PhaseEnd = { kind: 'drain' } | { kind: 'ended' } | { kind: 'gap'; to: number } | { kind: 'hidden' };
 
 /**
  * Play from the current position, calling `sample(t)` for frames at least
@@ -205,7 +206,7 @@ function playPhase(
   video: HTMLVideoElement,
   lastSampled: () => number,
   step: number,
-  sample: (t: number) => void,
+  sample: (t: number) => boolean,
   signal?: AbortSignal,
 ): Promise<PhaseEnd> {
   return new Promise((resolve, reject) => {
@@ -214,6 +215,7 @@ function playPhase(
       done = true;
       video.pause();
       video.removeEventListener('ended', onEnded);
+      video.removeEventListener('error', onError);
       document.removeEventListener('visibilitychange', onVisibility);
       signal?.removeEventListener('abort', onAbort);
     };
@@ -221,6 +223,10 @@ function playPhase(
       if (done) return;
       cleanup();
       resolve(end);
+    };
+    const onError = (): void => {
+      cleanup();
+      reject(new Error(UNPLAYABLE));
     };
     const onEnded = (): void => finish({ kind: 'ended' });
     const onVisibility = (): void => {
@@ -240,10 +246,19 @@ function playPhase(
         return;
       }
       // Decimate to ~the measured sampling rate (playback delivers more).
-      if (t >= last + step * 0.9) sample(t);
-      video.requestVideoFrameCallback(onVideoFrame);
+      try {
+        if (t >= last + step * 0.9 && sample(t)) {
+          finish({ kind: 'drain' });
+          return;
+        }
+        video.requestVideoFrameCallback(onVideoFrame);
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
     };
     video.addEventListener('ended', onEnded);
+    video.addEventListener('error', onError);
     document.addEventListener('visibilitychange', onVisibility);
     signal?.addEventListener('abort', onAbort);
     video.playbackRate = PLAYBACK_RATE;
@@ -258,6 +273,8 @@ function playPhase(
 
 export async function scanVideo(file: File, options: VideoScanOptions): Promise<VideoScanResult> {
   const { fps = VIDEO_SAMPLE_FPS, signal, onProgress, onFrame } = options;
+  signal?.throwIfAborted();
+  let closedWalk = false;
   const step = 1 / fps;
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
@@ -301,20 +318,35 @@ export async function scanVideo(file: File, options: VideoScanOptions): Promise<
     let segments = 0;
     let lastT = Number.NEGATIVE_INFINITY;
     let lastProgressAt = Number.NEGATIVE_INFINITY;
-    // Emissions are chained so frames reach the caller in video order.
-    let emitted: Promise<void> = Promise.resolve();
+    // Serialize delivery, but allow two simultaneous reads. Count PNG
+    // encodes as pending too, before they can accumulate behind slow OCR.
+    const pending = new Set<Promise<void>>();
+    let delivery = Promise.resolve();
+    let failure: Error | undefined;
     const emit = (segment: Segment): void => {
       segments++;
-      // toBlob copies the bitmap synchronously, so the canvas can be redrawn right after.
-      const blob = new Promise<Blob | null>((resolve) => pickCanvas.toBlob(resolve, 'image/png'));
-      emitted = emitted.then(async () => {
-        const png = await blob;
-        if (png === null) throw new Error('Could not capture a frame from the video.');
-        onFrame(new File([png], `${file.name} @ ${timeLabel(segment.pick)}.png`, { type: 'image/png' }), segment);
+      const png = new Promise<Blob | null>((resolve) => pickCanvas.toBlob(resolve, 'image/png'))
+        .catch(() => null);
+      let consumed: void | Promise<void>;
+      delivery = delivery.then(async () => {
+        const blob = await png;
+        if (closedWalk || failure) return;
+        signal?.throwIfAborted();
+        if (!blob) throw new Error('Could not capture a frame from the video.');
+        consumed = onFrame(new File([blob], `${file.name} @ ${timeLabel(segment.pick)}.png`, { type: 'image/png' }), segment);
       });
+      const work = delivery.then(() => consumed).catch((err: unknown) => {
+        failure ??= err instanceof Error ? err : new Error(String(err));
+      }).finally(() => pending.delete(work));
+      pending.add(work);
     };
-    /** The video is showing the frame at `t`: sample it (synchronous). */
-    const sample = (t: number): void => {
+    const drain = async (): Promise<void> => {
+      if (pending.size >= 2) await Promise.race(pending);
+      signal?.throwIfAborted();
+      if (failure) throw failure;
+    };
+    /** Pause on a full queue. Playback gaps still use the normal seek repair. */
+    const sample = (t: number): boolean => {
       smallCtx.drawImage(video, band.left, band.top, band.width, band.height, 0, 0, SIGNATURE_WIDTH, SIGNATURE_HEIGHT);
       const { data } = smallCtx.getImageData(0, 0, SIGNATURE_WIDTH, SIGNATURE_HEIGHT);
       const { closed, capture } = segmenter.push(t, toGray(data, SIGNATURE_WIDTH, SIGNATURE_HEIGHT));
@@ -328,10 +360,11 @@ export async function scanVideo(file: File, options: VideoScanOptions): Promise<
           onProgress(t, duration);
         }
       }
+      return pending.size >= 2 || failure !== undefined;
     };
     const seekSample = async (t: number): Promise<void> => {
       await seek(video, t, signal);
-      sample(t);
+      if (sample(t)) await drain();
     };
 
     if (typeof video.requestVideoFrameCallback !== 'function') {
@@ -340,8 +373,15 @@ export async function scanVideo(file: File, options: VideoScanOptions): Promise<
       await seekSample(0);
       for (;;) {
         await whenVisible(signal);
+        signal?.throwIfAborted();
         const end = await playPhase(video, () => lastT, step, sample, signal);
-        if (end.kind === 'gap') {
+        if (end.kind === 'drain') {
+          await drain();
+          if (video.ended) {
+            for (const t of gapFillTimes(lastT, duration, step)) await seekSample(t);
+            break;
+          }
+        } else if (end.kind === 'gap') {
           for (const t of gapFillTimes(lastT, end.to, step)) await seekSample(t);
           await seekSample(end.to);
         } else if (end.kind === 'ended') {
@@ -354,10 +394,13 @@ export async function scanVideo(file: File, options: VideoScanOptions): Promise<
     }
     const last = segmenter.finish();
     if (last !== null) emit(last);
-    await emitted;
+    await Promise.all(pending);
+    signal?.throwIfAborted();
+    if (failure) throw failure;
     onProgress?.(duration, duration);
     return { duration, segments };
   } finally {
+    closedWalk = true;
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -378,7 +421,8 @@ export interface FrameGrabber {
  * only flagged rows ask, so the walk itself pays nothing. Grabs run one at
  * a time on this element.
  */
-export async function openFrameGrabber(file: File): Promise<FrameGrabber> {
+export async function openFrameGrabber(file: File, signal?: AbortSignal): Promise<FrameGrabber> {
+  signal?.throwIfAborted();
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.muted = true;
@@ -389,8 +433,11 @@ export async function openFrameGrabber(file: File): Promise<FrameGrabber> {
     video.load();
     URL.revokeObjectURL(url);
   };
+  const canvas = document.createElement('canvas');
+  let ctx: CanvasRenderingContext2D;
   try {
-    const loaded = once(video, 'loadeddata');
+    ctx = context(canvas);
+    const loaded = once(video, 'loadeddata', signal);
     video.src = url;
     await loaded;
   } catch (err) {
@@ -398,21 +445,19 @@ export async function openFrameGrabber(file: File): Promise<FrameGrabber> {
     throw err;
   }
   const { videoWidth: width, videoHeight: height } = video;
-  const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = context(canvas);
   let queue: Promise<unknown> = Promise.resolve();
   const grab = (t: number): Promise<File> => {
     const job = queue.then(async () => {
-      await seek(video, t);
+      await seek(video, t, signal);
       // Paused after a seek, so the button can be looked for in this very frame.
       paintScanFrame(ctx, video, width, height, locateButton(ctx, video, width, height));
       const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (png === null) throw new Error('Could not capture a frame from the video.');
       return new File([png], `${file.name} @ ${timeLabel(t)}.png`, { type: 'image/png' });
     });
-    queue = job.catch(() => undefined);
+    queue = job.then(() => undefined, () => undefined);
     return job;
   };
   return { grab, close };

@@ -19,9 +19,12 @@ import { useInventoryStore } from '../../state/inventory.ts';
 import { useRosterStore } from '../../state/roster.ts';
 import { useSnapshotStore } from '../../state/snapshotStore.ts';
 import { useTeamStore } from '../../state/teamStore.ts';
+import { BuildComparison } from '../components/BuildComparison.tsx';
 import { EnemyConfig } from '../components/EnemyConfig.tsx';
+import { MyRotations } from '../components/MyRotations.tsx';
 import { RotationOptimizer } from '../components/RotationOptimizer.tsx';
 import { RotationTimeline } from '../components/RotationTimeline.tsx';
+import { UpgradePlanner } from '../components/UpgradePlanner.tsx';
 import { SliderField } from '../components/SliderField.tsx';
 import { btnOutline, labelClass, selectClass } from '../components/classes.ts';
 import { Alert, PageHeader, Window } from '../components/ui.tsx';
@@ -186,8 +189,7 @@ export function CalculatorPage() {
     () => character?.skills.filter((s) => s.motionValues.length > 0) ?? [],
     [character],
   );
-  // Jiyan's outro is damage (coordinated lance), not a buff carrier — it
-  // belongs in neither list (its fixed MV ignores forte levels).
+  // Fixed-damage outro triggers belong in neither list. They ignore forte levels.
   const buffOnly = useMemo(
     () => character?.skills.filter((s) => isBuffOnlySkill(character.id, s)) ?? [],
     [character],
@@ -223,6 +225,7 @@ export function CalculatorPage() {
     const def = findEchoDef(snapshot, firstPicked.echoDefId);
     if (!def?.skillDescription) return null;
     return {
+      echoDefId: def.id,
       echoName: def.name,
       cooldown: def.skillCooldown,
       hits: parseEchoSkillHits(def.skillDescription),
@@ -283,7 +286,14 @@ export function CalculatorPage() {
   // Rotation scoring: gated on character + weapon + 5 distinct echoes
   // (Phase 2 decision — no partial-loadout scores). Domain throws become
   // inline errors; they never crash the page.
-  const pickedKey = pickedIds.join(',');
+  const comparison = character && weapon && rosterEntry && enemyProfile ? {
+    snapshot, inventory: echoById, picks: calc.echoIds,
+    context: {
+      character, weapon, roster: rosterEntry, enemy: enemyProfile, sonataSets: snapshot.sonataSets,
+      blocks: calc.blocks, buffs: calc.buffs, globalBuffIds: calc.globalBuffIds,
+      rotationTime: calc.rotationTime, crit: calc.crit, resonanceMode: calc.resonanceMode ?? undefined,
+    },
+  } : null;
   const scoring = useMemo(() => {
     if (!character || !weapon || !enemyProfile) return null;
     if (weaponMismatch || !rosterEntry) {
@@ -315,9 +325,8 @@ export function CalculatorPage() {
     } catch (err) {
       return { result: null, error: err instanceof Error ? err.message : String(err) };
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    character?.id, weapon?.id, rosterEntry, enemyProfile, pickedKey,
+    character, weapon, rosterEntry, enemyProfile, picked, snapshot.sonataSets, hasDuplicates, weaponMismatch,
     calc.blocks, calc.buffs,
     calc.globalBuffIds, calc.rotationTime, calc.crit, calc.resonanceMode,
   ]);
@@ -589,6 +598,7 @@ export function CalculatorPage() {
             The same Echo is picked twice — each Echo can only be equipped once.
           </p>
         )}
+        {comparison && <BuildComparison key={comparison.context.character.id} {...comparison} />}
         {costTotal > 12 && (
           <p role="alert" className="mt-2 text-xs text-ember">
             Over the 12-cost budget — swap in cheaper Echoes.
@@ -661,6 +671,7 @@ export function CalculatorPage() {
               Team import: {teamWarnings.join(' ')}
             </p>
           )}
+          <MyRotations key={character.id} character={character} />
           {charPresets.length > 0 && (
             <div className="mt-3 px-card bg-panel p-4">
               <div className="flex flex-wrap items-end gap-2">
@@ -756,9 +767,13 @@ export function CalculatorPage() {
               </p>
             )}
           </div>
+          {comparison && <UpgradePlanner key={`planner-${comparison.context.character.id}`} {...comparison} />}
           {rosterEntry && enemyProfile && (
             <div className="mt-4">
               <RotationOptimizer
+                currentEchoIds={calc.echoIds}
+                renderComparison={(optimized) => comparison && <BuildComparison {...comparison} optimized={optimized} />}
+                dataStamp={`${snapshot.snapshotVersion}@${snapshot.fetchedAt}`}
                 character={character}
                 weapon={weapon}
                 roster={rosterEntry}

@@ -262,7 +262,11 @@ Bonuses = DmgBonusPercent × DmgAmplifyTotal × SpecialDmgPercent × CritMultipl
 - Echo skills score as rotation blocks carrying the slot-1 Echo's parsed
   motion value, damage element, and scaling (`computeEchoSkillDamage`):
   the echo's own attribute bucket plus the `dmgBonus:echo` bucket, one
-  block per hit. Echo blocks take durations like any other block;
+  block per hit. All Echo skill blocks must name the same source definition
+  (`echoDefId`). The optimizer must put a copy of that definition in slot 1,
+  even if another Echo has a stronger main-slot bonus. Older rotations
+  without a source ID must have those blocks re-added before scoring.
+  Echo blocks take durations like any other block;
   cooldowns are carried for display only (shown, not simulated against
   the timeline — there is no cooldown-clock model). Element-less echoes
   whose skill text reads Physical DMG are unscorable (no Physical RES

@@ -448,6 +448,7 @@ export const rotationBlockSpecSchema = z.object({
    * required by the scorer; scaling defaults to ATK, flat to 0.
    * Cooldown is display-only (shown, not simulated — no cooldown-clock model).
    */
+  echoDefId: z.string().min(1).optional(),
   echoName: z.string().min(1).optional(),
   echoMotionValue: z.number().min(0).max(99).optional(),
   echoFlatDamage: z.number().min(0).optional(),
@@ -484,6 +485,24 @@ export const rotationBuffSpecSchema = z.object({
   windowDurationSeconds: z.number().min(0).optional(),
 });
 export type RotationBuffSpec = z.infer<typeof rotationBuffSpecSchema>;
+
+/** Reusable Calculator timeline. Block ids are regenerated when loaded. */
+export const savedRotationSchema = z.object({
+  id: z.string().min(1),
+  characterId: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  blocks: z.array(rotationBlockSpecSchema).min(1).max(500),
+  buffs: z.array(rotationBuffSpecSchema).max(200),
+  globalBuffIds: z.array(z.string()),
+  crit: z.enum(['expected', 'crit', 'nonCrit']),
+  rotationTime: z.number().positive().max(3600),
+  resonanceMode: z.string().optional(),
+}).refine((rotation) => {
+  const ids = new Set(rotation.buffs.map((b) => b.id));
+  return ids.size === rotation.buffs.length && rotation.globalBuffIds.every((id) => ids.has(id))
+    && rotation.blocks.every((b) => b.activeBuffIds.every((id) => ids.has(id)));
+}, 'Duplicate or missing buff in saved rotation.');
+export type SavedRotation = z.infer<typeof savedRotationSchema>;
 
 export const objectiveSpecSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -548,6 +567,7 @@ const sharedBlockSchema = rotationBlockSpecSchema
     skillId: z.string().max(64),
     motionName: z.string().max(120),
     activeBuffIds: z.array(shareId).max(64),
+    echoDefId: shareId.optional(),
     echoName: z.string().min(1).max(120).optional(),
   })
   .strict();

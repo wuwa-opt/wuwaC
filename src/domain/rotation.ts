@@ -20,11 +20,7 @@ import {
   type EnemyProfile,
 } from './damage.ts';
 import { negativeStatusDef } from './negativeStatus.ts';
-import { characterResonanceModes, type ResonanceMode } from './characterMods.ts';
-import { jiyanOutroLanceSpec } from './jiyan.ts';
-import { camellyaOutroTwiningSpec } from './camellya.ts';
-import { hsinOutroSpec } from './hsin.ts';
-import { xiangliyaoOutroChainRuleSpec } from './xiangliyao.ts';
+import { characterResonanceModes, isBuffOnlySkill, outroDamageLabel, type ResonanceMode } from './characterMods.ts';
 import { computeStats, type StatSheet } from './stats.ts';
 
 /**
@@ -158,6 +154,39 @@ export interface CharacterBases {
   baseDef: { character: number };
 }
 
+/** Only known buff carriers prove zero damage. Let invalid inputs reach normal validation. */
+export function buffOnlyProblem(character: CharacterData, blocks: readonly RotationBlockSpec[]): string | undefined {
+  if (blocks.length && blocks.every((block) => {
+    if (block.damageKind && block.damageKind !== 'ability') return false;
+    if (!Number.isInteger(block.forteLevel) || block.forteLevel < 1) return false;
+    const skill = character.skills.find((s) => s.id === block.skillId);
+    return skill !== undefined && isBuffOnlySkill(character.id, skill, block.motionName);
+  })) return 'This rotation contains only buffs. Add a damaging action in Calculator before optimizing.';
+  return undefined;
+}
+
+/** Echo skills are tied to a definition, never a particular owned copy. */
+export function requiredEchoDef(blocks: readonly RotationBlockSpec[]): string | undefined {
+  let required: string | undefined;
+  for (const block of blocks) {
+    if (block.damageKind !== 'echoSkill') continue;
+    if (!block.echoDefId) {
+      throw new Error('Echo skill source missing. Equip its Echo in slot 1 and re-add the skill in Calculator.');
+    }
+    if (required && required !== block.echoDefId) {
+      throw new Error('Conflicting Echo skills. Keep skills from only one slot 1 Echo.');
+    }
+    required = block.echoDefId;
+  }
+  return required;
+}
+
+export function actionBuffIds(block: RotationBlockSpec, buffs: RotationBuffSpec[], globals: Set<string>, start: number): string[] {
+  const ids = new Set(block.activeBuffIds);
+  for (const buff of buffs) if (buffAppliesAt(buff, start)) ids.add(buff.id);
+  return [...ids].filter((id) => !globals.has(id));
+}
+
 export function calculateRotation(input: RotationInput): RotationResult {
   const { character, weapon, roster, echoes, sonataSets, enemy, blocks, buffs, globalBuffIds, rotationTime, crit, resonanceMode, mainEchoId } = input;
   if (!Number.isFinite(rotationTime) || rotationTime <= 0) {
@@ -167,13 +196,18 @@ export function calculateRotation(input: RotationInput): RotationResult {
     throw new Error(`rotation needs exactly 5 echoes, got ${echoes.length}`);
   }
 
+  const required = requiredEchoDef(blocks);
+  const mainEcho = mainEchoId === undefined ? (required ? echoes[0] : undefined) : echoes.find((e) => e.id === mainEchoId);
+  if (required && mainEcho?.echoDefId !== required) {
+    throw new Error(`Equip ${required} in slot 1 or remove its Echo skill from the rotation.`);
+  }
   const { sheet: baseSheet, baseAtk, baseHp, baseDef, warnings, appliedAssumptions } = computeStats({
     character,
     weapon,
     roster,
     echoes,
     sonataSets,
-    mainEcho: mainEchoId === undefined ? undefined : echoes.find((e) => e.id === mainEchoId),
+    mainEcho,
   });
   const scored = scoreRotationBlocks(baseSheet, { baseAtk, baseHp, baseDef }, {
     skills: character.skills,
@@ -253,7 +287,8 @@ export function scoreRotationBlocks(
   }
   const warnings: string[] = [];
   const buffsById = new Map(buffs.map((b) => [b.id, b]));
-  const globalSheet = applyBuffs(baseSheet, buffsById, globalBuffIds, warnings);
+  const globals = new Set(globalBuffIds);
+  const globalSheet = applyBuffs(baseSheet, buffsById, [...globals], warnings);
 
   const starts = blockStartTimes(blocks);
 
@@ -265,11 +300,7 @@ export function scoreRotationBlocks(
     const startSeconds = starts[index];
     // Union of manual mechanisms (global + toggles) with window auto-apply:
     // windowed buffs already covered manually are skipped, never doubled.
-    const manual = new Set([...globalBuffIds, ...block.activeBuffIds]);
-    const windowedIds = buffs
-      .filter((buff) => !manual.has(buff.id) && buffAppliesAt(buff, startSeconds))
-      .map((buff) => buff.id);
-    const sheet = applyBuffs(globalSheet, buffsById, [...block.activeBuffIds, ...windowedIds], warnings);
+    const sheet = applyBuffs(globalSheet, buffsById, actionBuffIds(block, buffs, globals, startSeconds), warnings);
     if (block.damageKind === 'negativeStatus') {
       if (block.statusType === undefined) {
         throw new Error('negativeStatus block needs a statusType');
@@ -382,24 +413,8 @@ export function scoreRotationBlocks(
         startSeconds,
       };
     }
-    // Jiyan's outro looks buff-carrier-shaped but scores its coordinated
-    // lance through computeDamage (one block = one lance trigger).
-    // Camellya's Twining scores the same way (base 329.24% only), as does
-    // Xiangli Yao's Chain Rule (base 237.63%, one block per trigger) and
-    // Hsin's outro hit (base 100% ATK, one block per Outro cast).
-    const lance = skill.motionValues.length === 0
-      ? jiyanOutroLanceSpec(characterId, skill, block.motionName)
-      : null;
-    const twining = skill.motionValues.length === 0 && lance === null
-      ? camellyaOutroTwiningSpec(characterId, skill, block.motionName)
-      : null;
-    const chainRule = skill.motionValues.length === 0 && lance === null && twining === null
-      ? xiangliyaoOutroChainRuleSpec(characterId, skill, block.motionName)
-      : null;
-    const hsinOutro = skill.motionValues.length === 0 && lance === null && twining === null && chainRule === null
-      ? hsinOutroSpec(characterId, skill, block.motionName)
-      : null;
-    if (skill.motionValues.length === 0 && lance === null && twining === null && chainRule === null && hsinOutro === null) {
+    const outro = outroDamageLabel(characterId, skill, block.motionName);
+    if (skill.motionValues.length === 0 && outro === null) {
       return { skillId: skill.id, motionName: block.motionName, label: skill.label, damage: 0, share: 0, buffCarrier: true, startSeconds };
     }
     const { damage } = computeDamage({
@@ -426,7 +441,7 @@ export function scoreRotationBlocks(
       sealMaster: block.sealMaster,
       tuneStrainStacks: block.tuneStrainStacks,
     });
-    const proseLabel = lance !== null ? `${skill.label} (coordinated lance)` : twining !== null ? `${skill.label} (Twining)` : chainRule !== null ? `${skill.label} (Chain Rule)` : hsinOutro !== null ? `${skill.label} (Thousand Lanterns)` : skill.label;
+    const proseLabel = outro === null ? skill.label : `${skill.label} (${outro})`;
     return { skillId: skill.id, motionName: block.motionName, label: proseLabel, damage, share: 0, buffCarrier: false, startSeconds };
   });
 

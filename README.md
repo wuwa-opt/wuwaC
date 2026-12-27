@@ -25,6 +25,54 @@ no accounts: user data lives in IndexedDB (Dexie.js), in each visitor's own
 browser. **Database → Your data → Export everything** is the only durable
 copy — clearing site data erases it.
 
+## Compare and plan upgrades
+
+- In **Calculator → Echo Loadout → Compare builds**, choose two loadouts
+  for the selected character. Each optimizer result also has **Compare this
+  result**. Both columns use the same current weapon, character settings,
+  rotation and enemy. The stat rows exclude rotation buffs. Rotation DPR
+  includes them. Pick the main Echo for equipped gear since the inventory
+  records who wears each Echo but has no slot order.
+- Shared links opened with **Optimize with my Echoes** and saved reference
+  builds are comparison options. They never enter your inventory.
+- In **Echo pins and exclusions**, keep a slot fixed, require or exclude an
+  owned copy, or limit replacements from your current five picks. Reordering
+  costs no replacements. These settings apply only to Calculator searches.
+  If a search fails, check the feedback on your filters, cost, Sonata pieces
+  and minimum stats.
+- Use **Rotation Builder → My rotations** to save named timelines per
+  character. Loading replaces the actions, buffs, timing, Crit mode and
+  Resonance Mode. Your equipment and enemy settings stay in place.
+- In **Calculator → Rotation Builder → Echo upgrades and farming**, pick
+  five Echoes and add a damaging action. Select an unfinished 5★ Echo to
+  see its current roll quality and best-case damage per rotation at +25.
+  The planner keeps existing substats and tries every combination of
+  distinct top-tier rolls on the open lines. Roll probabilities are unknown.
+  It upgrades a selected piece in place or tries an outside copy in each
+  legal slot, keeping the other four fixed.
+- **Farming targets** ranks one swap per slot. Each comparison puts both
+  pieces at 5★ +25 with identical recorded substats to isolate the effect
+  of the Echo, main stats and Sonata. Gains are independent. Check the
+  listed inventory matches before farming. Both previews respect the cost
+  cap, required main Echo and minimum stats. Optimizer pins and inventory
+  filters apply only to searches.
+- In **Teams → Allocate Echoes across this team**, choose **Compare all 6
+  orders** to see how picking first or last affects each character's score.
+  Each character takes the best build left at their turn, so even all six
+  orders can miss the joint optimum. Select an order to preview, save or
+  equip its builds. Previewing leaves the team's saved priority unchanged.
+
+## Backup reminders
+
+**Database → Your data** offers in-app reminders every 30 days by default,
+every 7 days, or off. The timer starts when saved data is first detected
+and resets on an export request. Check that your browser actually saved
+the file. A reminder can be snoozed for a week.
+
+Backup format v2 includes custom rotations. Version 1 still imports.
+Merging a v1 backup preserves your rotations. Replacing all data with it
+clears them. Reminder preferences stay in this browser.
+
 ## Deploying
 
 Pushing to `main` runs `.github/workflows/deploy.yml` (lint → test → build →
@@ -50,9 +98,14 @@ move automatically:
    shows a "moved" banner.
 2. Click **Export backup** and save the file.
 3. Open the new site, go to **Database → Restore from backup…**, and pick the
-   file (Merge keeps anything already there; Replace overwrites it).
+   file. Merge shows matching ID counts and lets you keep current rows or
+   use backup rows on conflicts. Replace deletes all current rows before
+   restoring the file, including anything absent from the backup.
 
-Shared build links (`#b=…`) keep working: on the old site, use "Open this
-shared build on the new site".
+Shared build links (`#b=…`) keep working. On the old site, use "Open this
+shared build on the new site". Older rotations that include an Echo skill
+may lack its source. Equip the intended Echo in slot 1, remove the old skill
+blocks and add them again in the Calculator before optimizing. Save a new
+build to use the corrected rotation for team allocation.
 
 Fan-made tool; not affiliated with or endorsed by Kuro Games.

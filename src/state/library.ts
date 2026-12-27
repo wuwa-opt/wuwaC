@@ -165,18 +165,18 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
         id: typeof record.id === 'string' ? record.id : crypto.randomUUID(),
       });
     });
-    const known = new Set(get().builds.map((b) => b.id));
-    let skipped = 0;
-    const fresh = rows.filter((row) => {
-      if (known.has(row.id)) {
-        skipped += 1;
-        return false;
-      }
-      known.add(row.id);
-      return true;
+    const result = await db.transaction('rw', db.builds, async () => {
+      const current = await db.builds.toArray();
+      const known = new Set(current.map((b) => b.id));
+      const fresh = rows.filter((row) => {
+        if (known.has(row.id)) return false;
+        known.add(row.id);
+        return true;
+      });
+      await db.builds.bulkAdd(fresh);
+      return { builds: [...current, ...fresh], added: fresh.length };
     });
-    await db.builds.bulkAdd(fresh);
-    set((s) => ({ builds: [...s.builds, ...fresh] }));
-    return { added: fresh.length, skipped };
+    set({ builds: result.builds });
+    return { added: result.added, skipped: rows.length - result.added };
   },
 }));

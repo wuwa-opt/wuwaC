@@ -352,6 +352,23 @@ describe('warm worker pool and tiny-pool inline execution', () => {
     vi.useRealTimers();
   });
 
+  it.each(['cancel', 'error'])('expires idle leftovers after partial acquisition and %s', async (exit) => {
+    vi.useFakeTimers();
+    const pool = createWorkerPool(() => new FakeWorker(), 500);
+    const workers = pool.acquire(4) as FakeWorker[];
+    pool.release(workers);
+    const data = { echoes: Array.from({ length: 10 }, (_, i) => echo(String(i))) } as SearchData;
+    const handle = runOptimization(data, { topN: 1 } as never, { pool, concurrency: 2 });
+    if (exit === 'cancel') handle.cancel();
+    else {
+      workers[0].onerror?.({ message: 'failed' });
+      await expect(handle.promise).rejects.toThrow(/failed/);
+    }
+    expect(workers.map((w) => w.terminated)).toEqual([true, true, false, false]);
+    vi.advanceTimersByTime(500);
+    expect(workers.every((w) => w.terminated)).toBe(true);
+  });
+
   it('reuses warm workers across sequential runs and terminates them after idle timeout', async () => {
     vi.useFakeTimers();
     const created: FakeWorker[] = [];

@@ -98,8 +98,11 @@ interface WorkerSlot {
 /** Start `size` OCR workers (each loads the ~3 MB core + ~3 MB model once). */
 export async function createScanEngine(size = 2): Promise<ScanEngine> {
   const base = ocrBaseUrl();
-  const slots: WorkerSlot[] = await Promise.all(
+  if (!Number.isInteger(size) || size < 1) throw new Error('OCR needs at least one worker.');
+  const started = await Promise.allSettled(
     Array.from({ length: size }, async () => ({
+      ocrCanvas: document.createElement('canvas'),
+      pixelCanvas: document.createElement('canvas'),
       worker: await createWorker('eng', 1, {
         workerPath: `${base}worker.min.js`,
         corePath: base,
@@ -107,10 +110,14 @@ export async function createScanEngine(size = 2): Promise<ScanEngine> {
         cacheMethod: 'none',
         gzip: true,
       }),
-      ocrCanvas: document.createElement('canvas'),
-      pixelCanvas: document.createElement('canvas'),
     })),
   );
+  const slots: WorkerSlot[] = started.flatMap((s) => s.status === 'fulfilled' ? [s.value] : []);
+  const failed = started.find((s) => s.status === 'rejected');
+  if (failed) {
+    await Promise.allSettled(slots.map((s) => s.worker.terminate()));
+    throw failed.reason;
+  }
   const idle = [...slots];
   const waiting: ((slot: WorkerSlot) => void)[] = [];
   const acquire = (): Promise<WorkerSlot> => {
@@ -126,10 +133,11 @@ export async function createScanEngine(size = 2): Promise<ScanEngine> {
   return {
     read: async (image, parse) => {
       // Decoded once per frame, for its size and the pixel checks (tesseract decodes the Blob itself).
-      const bitmap = await createImageBitmap(image);
-      const { width, height } = bitmap;
       const slot = await acquire();
+      let bitmap: ImageBitmap | undefined;
       try {
+        bitmap = await createImageBitmap(image);
+        const { width, height } = bitmap;
         const read = await readPanel(
           bindOcr(slot.worker, image, bitmap, slot.ocrCanvas),
           width,
@@ -140,7 +148,7 @@ export async function createScanEngine(size = 2): Promise<ScanEngine> {
         return { ...read, width, height };
       } finally {
         release(slot);
-        bitmap.close();
+        bitmap?.close();
       }
     },
     terminate: async () => {
@@ -155,8 +163,8 @@ export async function createScanEngine(size = 2): Promise<ScanEngine> {
  * Memory only; the caller revokes it.
  */
 export async function panelThumbnail(image: Blob, height = 320): Promise<string | null> {
-  const frame = await createImageBitmap(image);
   const canvas = document.createElement('canvas');
+  const frame = await createImageBitmap(image);
   try {
     const r = panelRect(frame.width, frame.height, await locateUpgradeButton(bindPixels(frame), frame.width, frame.height));
     const targetHeight = Math.max(1, Math.round(height));

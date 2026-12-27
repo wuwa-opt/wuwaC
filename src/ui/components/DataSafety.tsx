@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  backupConflicts,
   countBackup,
   parseBackup,
   restoreBackup,
@@ -7,10 +8,11 @@ import {
   type BackupCounts,
   type RestoreMode,
 } from '../../state/backup.ts';
+import { updateReminder, useBackupReminder } from '../../state/backupReminder.ts';
 import { requestPersistentStorage, storageStatus, type StorageStatus } from '../../state/persistence.ts';
 import { downloadBackup } from '../download.ts';
 import { MAX_BACKUP_BYTES, readTextFile } from '../readFile.ts';
-import { btnDangerGhost, btnGhost, btnOutline, btnPrimary } from './classes.ts';
+import { btnDangerGhost, btnGhost, btnOutline, btnPrimary, selectClass } from './classes.ts';
 import { Alert, Window } from './ui.tsx';
 
 function describeCounts(c: BackupCounts): string {
@@ -20,6 +22,7 @@ function describeCounts(c: BackupCounts): string {
     part(c.roster, 'character', 'characters'),
     part(c.builds, 'build', 'builds'),
     part(c.teams, 'team', 'teams'),
+    part(c.rotations, 'rotation', 'rotations'),
   ].join(', ');
 }
 
@@ -31,8 +34,9 @@ const STATUS_TEXT: Record<StorageStatus, string> = {
 
 /** Storage status + whole-database export/restore (Database page). */
 export function DataSafety({ onToast }: { onToast: (message: string, tone?: 'success' | 'danger') => void }) {
+  const reminder = useBackupReminder();
   const [status, setStatus] = useState<StorageStatus | null>(null);
-  const [pending, setPending] = useState<{ backup: Backup; fileName: string } | null>(null);
+  const [pending, setPending] = useState<{ backup: Backup; conflicts: BackupCounts; fileName: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -55,7 +59,8 @@ export function DataSafety({ onToast }: { onToast: (message: string, tone?: 'suc
     if (file === undefined) return;
     setError(null);
     try {
-      setPending({ backup: parseBackup(JSON.parse(await readTextFile(file, MAX_BACKUP_BYTES, 'a backup')) as unknown), fileName: file.name });
+      const backup = parseBackup(JSON.parse(await readTextFile(file, MAX_BACKUP_BYTES, 'a backup')) as unknown);
+      setPending({ backup, conflicts: await backupConflicts(backup), fileName: file.name });
     } catch (err) {
       setPending(null);
       setError(err instanceof SyntaxError ? 'That file is not valid JSON.' : err instanceof Error ? err.message : String(err));
@@ -64,6 +69,7 @@ export function DataSafety({ onToast }: { onToast: (message: string, tone?: 'suc
 
   const handleRestore = async (mode: RestoreMode): Promise<void> => {
     if (pending === null) return;
+    if (mode === 'replace' && !window.confirm('Delete all current Echoes, characters, builds, teams and saved rotations and replace them with this backup? This cannot be undone.')) return;
     setBusy(true);
     try {
       const counts = await restoreBackup(pending.backup, mode);
@@ -115,6 +121,20 @@ export function DataSafety({ onToast }: { onToast: (message: string, tone?: 'suc
         />
       </div>
 
+      <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-fog">
+        <label className="flex flex-wrap items-center gap-2 font-bold">Backup reminders
+          <select className={selectClass} value={reminder.days} onChange={(e) => {
+            const days = Number(e.target.value) as 0 | 7 | 30;
+            setError(updateReminder({ days, snoozed: undefined }) ? null : 'This browser could not save your reminder settings.');
+          }}>
+            <option value="7">Every 7 days</option>
+            <option value="30">Every 30 days</option>
+            <option value="0">Off</option>
+          </select>
+        </label>
+        <p>{reminder.exported ? `Last export requested on ${new Date(reminder.exported).toLocaleDateString()}.` : 'No export recorded on this browser.'} Reminders appear in the app only.</p>
+      </div>
+
       {error && (
         <Alert tone="danger" className="mt-3">
           {error}
@@ -126,9 +146,14 @@ export function DataSafety({ onToast }: { onToast: (message: string, tone?: 'suc
             <span className="font-bold">{pending.fileName}</span> (from {pending.backup.exportedAt.slice(0, 10)}) holds{' '}
             {describeCounts(countBackup(pending.backup))}.
           </p>
+          <p>Matching IDs in current data include {describeCounts(pending.conflicts)}. Choose which rows to keep when merging.</p>
+          <p>Replace deletes all current data, including rows missing from this backup. This cannot be undone.</p>
           <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={() => void handleRestore('keep-current')} className={btnOutline}>
+              Merge and keep current
+            </button>
             <button type="button" disabled={busy} onClick={() => void handleRestore('merge')} className={btnOutline}>
-              Merge into current data
+              Merge and use backup
             </button>
             <button type="button" disabled={busy} onClick={() => void handleRestore('replace')} className={btnDangerGhost}>
               Replace all current data

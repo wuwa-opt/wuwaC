@@ -19,7 +19,7 @@ import {
 } from '../data/schema.ts';
 import { characterResonanceModes, type ResonanceMode } from '../domain/characterMods.ts';
 import type { EnemySettings } from '../domain/enemy.ts';
-import { isBlockStale, type RotationBuff } from '../domain/rotation.ts';
+import { requiredEchoDef, isBlockStale, type RotationBuff } from '../domain/rotation.ts';
 import { computeAtk, computeDef, computeHp, computeStats } from '../domain/stats.ts';
 import { effectiveMinStats, type MinStats } from '../optimizer/minStats.ts';
 
@@ -465,6 +465,14 @@ export function viewSharedBuild(shared: SharedBuild, snapshot: Snapshot): Shared
     issues.push(`${character.name} can't use ${weapon.name} (${weapon.weaponType}).`);
   }
   const echoes = shared.echoes.map((e, slot) => sharedEchoToOwned(e, slot));
+  if (shared.objective?.kind === 'rotation-dpr') {
+    try {
+      const required = requiredEchoDef(shared.objective.blocks);
+      if (required && required !== echoes[0].echoDefId) issues.push(`This rotation requires ${required} in slot 1. Re-optimize with that Echo.`);
+    } catch (err) {
+      issues.push(err instanceof Error ? err.message : String(err));
+    }
+  }
   const unknownSets = new Set<string>();
   const echoNames = shared.echoes.map((e) => {
     if (!snapshot.sonataSets.some((s) => s.id === e.set)) unknownSets.add(e.set);
@@ -546,6 +554,8 @@ function fnv1a(text: string): string {
 }
 
 export interface SharedCalculatorDraft {
+  /** Read-only comparison target. Never part of the owned inventory or candidate pool. */
+  comparisonEchoes?: OwnedEcho[];
   sourceName: string;
   roster: RosterEntry;
   /** Present only when the link carries a rotation objective. */
@@ -574,6 +584,7 @@ export function sharedCalculatorDraft(shared: SharedBuild, character: CharacterD
   const mode = characterResonanceModes(character.id).find((m) => m === shared.resonanceMode);
   const draft: SharedCalculatorDraft = {
     sourceName: shared.name,
+    comparisonEchoes: shared.echoes.map(sharedEchoToOwned),
     roster: sharedRosterEntry(shared),
     skippedBlocks: 0,
     ...(shared.enemy ? { enemy: { ...shared.enemy } } : {}),

@@ -98,6 +98,26 @@ describe('inventory store', () => {
     return fields;
   };
 
+  it('reads locks and assignments from disk and never resurrects another tab’s deletion', async () => {
+    const store = useInventoryStore.getState();
+    const { id } = await store.addEcho(draft);
+    await db.ownedEchoes.update(id, { equippedTo: 'jiyan', locked: true });
+    expect(await store.replaceEcho(id, formFields({ level: 20 }))).toMatchObject({ equippedTo: 'jiyan', locked: true });
+    await db.ownedEchoes.delete(id);
+    await expect(store.replaceEcho(id, formFields({ level: 10 }))).rejects.toThrow(/unknown echo/);
+    expect(await db.ownedEchoes.get(id)).toBeUndefined();
+  });
+
+  it('does not overwrite a newer roll or nickname from another tab or an open form', async () => {
+    const store = useInventoryStore.getState();
+    const original = await store.addEcho(draft);
+    await db.ownedEchoes.update(original.id, { label: 'New nickname' });
+    await expect(store.replaceEcho(original.id, formFields())).rejects.toThrow(/changed while/);
+    await store.load();
+    await expect(store.replaceEcho(original.id, formFields(), original)).rejects.toThrow(/changed while/);
+    expect((await db.ownedEchoes.get(original.id))?.label).toBe('New nickname');
+  });
+
   it('replaceEcho saves the edited fields and persists', async () => {
     const created = await useInventoryStore.getState().addEcho(draft);
     const updated = await useInventoryStore.getState().replaceEcho(created.id, formFields({ mainStat: { stat: 'atkPct', value: 0.1 } }));

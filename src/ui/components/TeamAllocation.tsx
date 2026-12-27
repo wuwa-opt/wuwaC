@@ -5,6 +5,7 @@ import type { ResonanceMode } from '../../domain/characterMods.ts';
 import { teamPriority } from '../../domain/teams.ts';
 import {
   ALLOCATION_COST_BUDGET,
+  compareAllocationOrders,
   isAllocationAborted,
   planKey,
   runAllocation,
@@ -26,6 +27,7 @@ import { btnGhost, btnOutline, btnPrimary, labelClass, selectClass } from './cla
 import { RunClock } from './feedback.tsx';
 import { useScreenWakeLock } from '../wakeLock.ts';
 import { MarkEquipped, type MarkedEquipped } from './MarkEquipped.tsx';
+import { TeamAllocationOrders } from './TeamAllocationOrders.tsx';
 import { Alert } from './ui.tsx';
 
 type Status =
@@ -34,11 +36,12 @@ type Status =
   | { kind: 'error'; message: string };
 
 interface Preview {
-  allocation: AllocationResult;
+  results: AllocationResult[];
+  selected: number;
   /** `planKey` of the inputs the run used. */
   key: string;
   resolved: ResolvedMember[];
-  savedIds: string[] | null;
+  savedIds: Partial<Record<number, string[]>>;
 }
 
 const num = (n: number): string => Math.round(n).toLocaleString();
@@ -94,7 +97,7 @@ export function TeamAllocation({
   useEffect(() => {
     if (!rosterLoaded) void loadRoster();
   }, [rosterLoaded, loadRoster]);
-  useEffect(() => () => abortRef.current?.abort(), []);
+
 
   const characterName = (id: string): string => findCharacter(snapshot, id)?.name ?? id;
   const echoById = useMemo(() => new Map(echoes.map((e) => [e.id, e])), [echoes]);
@@ -129,12 +132,15 @@ export function TeamAllocation({
     };
   }, [resolved, echoes, minLevelValid, parsedMinLevel, snapshot.snapshotVersion, snapshot.fetchedAt]);
   const currentKey = useMemo(() => (plan === null ? null : planKey(plan)), [plan]);
+  useEffect(() => () => abortRef.current?.abort(), [currentKey]);
+  const allocation = preview?.results[preview.selected];
+  const saved = preview?.savedIds[preview.selected]?.some((id) => builds.some((b) => b.id === id)) ?? false;
   const stale = preview !== null && preview.key !== currentKey;
   const running = status.kind === 'running';
-  // Three searches back to back: keep a phone's screen on meanwhile.
+  // Keep a phone's screen on across consecutive searches.
   useScreenWakeLock(running);
   const ready = inventoryLoaded && buildsLoaded && rosterLoaded;
-  const canRun = ready && plan !== null && echoes.length >= 5 && !running;
+  const canRun = ready && plan !== null && echoes.length >= 5 && !running && !saving;
 
   /** Reorder and save the new priority on the Team (one write per move). */
   const move = (index: number, delta: -1 | 1): void => {
@@ -149,29 +155,33 @@ export function TeamAllocation({
     );
   };
 
-  const handleRun = (): void => {
+  const handleRun = (compare: boolean): void => {
     if (plan === null) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const usedKey = planKey(plan);
+    const usedKey = currentKey!;
     const usedResolved = resolved;
     setPreview(null);
     setStatus({ kind: 'running', progress: null });
-    runAllocation(plan, {
+    const options = {
       signal: controller.signal,
       run,
-      onProgress: (progress) => {
+      onProgress: (progress: AllocationProgress) => {
         if (abortRef.current === controller) setStatus({ kind: 'running', progress });
       },
-    }).then(
-      (allocation) => {
+    };
+    const job = compare ? compareAllocationOrders(plan, options) : runAllocation(plan, options).then((one) => [one]);
+    job.then(
+      (results) => {
         if (abortRef.current !== controller) return;
-        setPreview({ allocation, key: usedKey, resolved: usedResolved, savedIds: null });
+        abortRef.current = null;
+        if (!controller.signal.aborted) setPreview({ results, selected: 0, key: usedKey, resolved: usedResolved, savedIds: {} });
         setStatus({ kind: 'idle' });
       },
       (err: unknown) => {
         if (abortRef.current !== controller) return;
+        abortRef.current = null;
         if (isAllocationAborted(err)) {
           setStatus({ kind: 'idle' });
           return;
@@ -189,19 +199,21 @@ export function TeamAllocation({
 
   const drafts = useMemo(
     () =>
-      preview === null
+      preview === null || !allocation
         ? []
-        : allocationDrafts({ teamName: team.name, resolved: preview.resolved, allocation: preview.allocation, characterName }),
+        : allocationDrafts({ teamName: team.name, resolved: preview.resolved, allocation, characterName }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [preview, team.name, snapshot],
+    [preview, allocation, team.name, snapshot],
   );
 
   const handleSave = (): void => {
-    if (preview === null || stale || drafts.length === 0 || saving) return;
+    if (preview === null || saved || stale || drafts.length === 0 || saving) return;
     setSaving(true);
     saveBuilds(drafts)
       .then((rows) => {
-        setPreview((p) => (p === null ? p : { ...p, savedIds: rows.map((r) => r.id) }));
+        setPreview((p) => p !== preview ? p : {
+          ...p, savedIds: { ...p.savedIds, [p.selected]: rows.map((r) => r.id) },
+        });
         setStatus({ kind: 'idle' });
         onSaved(rows);
       })
@@ -212,15 +224,16 @@ export function TeamAllocation({
   };
 
   const progress = status.kind === 'running' ? status.progress : null;
+  const orderProgress = progress?.order ? `Order ${progress.order} of ${progress.orderCount} · ` : '';
   const percent = progress !== null && progress.total > 0 ? Math.floor((progress.evaluated / progress.total) * 100) : 0;
 
   return (
     <div className="space-y-3 text-sm">
       <Alert tone="info" role="status">
-        <strong>Greedy, not optimal for the whole team.</strong> Characters pick in the order below: each gets the best
-        build from the Echoes the characters above left. Each step is exact, but a different order can give a better
-        total, so try reordering. Echoes equipped to anyone are fair game; nothing is saved or changed until you
-        save builds or mark them as equipped.
+        <strong>Greedy allocation cannot guarantee a joint optimum.</strong> Each character gets their best build
+        from the Echoes left by earlier picks. Comparing all six orders still uses this rule.
+        Equipped Echoes are eligible. The arrows save priority changes. Previewing an order leaves your builds
+        and equipment unchanged.
       </Alert>
 
       <ol className="space-y-2" aria-label="Priority order">
@@ -343,8 +356,11 @@ export function TeamAllocation({
           />
         </div>
         <div className="flex flex-wrap gap-2 sm:col-span-2">
-          <button type="button" onClick={handleRun} disabled={!canRun} className={`${btnPrimary} px-5 py-2`}>
+          <button type="button" onClick={() => handleRun(false)} disabled={!canRun} className={`${btnPrimary} px-5 py-2`}>
             Allocate Echoes
+          </button>
+          <button type="button" onClick={() => handleRun(true)} disabled={!canRun} className={btnOutline}>
+            Compare all 6 orders
           </button>
           {running && (
             <button type="button" onClick={handleCancel} className={btnOutline}>
@@ -362,19 +378,29 @@ export function TeamAllocation({
           <p role="status" className="sr-only">
             {progress === null
               ? 'Starting the allocation.'
-              : `${progress.phase === 'baseline' ? 'Scoring equipped Echoes' : 'Searching'}: ${characterName(progress.characterId)} (${progress.index + 1} of ${progress.count}).`}
+              : `${orderProgress}${progress.phase === 'baseline' ? 'Scoring equipped Echoes' : 'Searching'}: ${characterName(progress.characterId)} (${progress.index + 1} of ${progress.count}).`}
           </p>
           <RunClock />
           <p aria-hidden="true" className="tnum">
             {progress === null
               ? 'Starting…'
-              : `${progress.phase === 'baseline' ? 'Scoring equipped Echoes' : 'Searching'}: ${characterName(progress.characterId)} (${progress.index + 1} of ${progress.count}) — ${percent}%`}
+              : `${orderProgress}${progress.phase === 'baseline' ? 'Scoring equipped Echoes' : 'Searching'}: ${characterName(progress.characterId)} (${progress.index + 1} of ${progress.count}) — ${percent}%`}
           </p>
         </div>
       )}
       {status.kind === 'error' && <Alert tone="danger">{status.message}</Alert>}
 
-      {preview !== null && (
+      {preview !== null && preview.results.length > 1 && (
+        <TeamAllocationOrders
+          results={preview.results}
+          resolved={preview.resolved}
+          selected={preview.selected}
+          disabled={stale || saving}
+          characterName={characterName}
+          onSelect={(selected) => setPreview({ ...preview, selected })}
+        />
+      )}
+      {preview !== null && allocation && (
         <div className="space-y-2" aria-label="Allocation preview" role="region">
           <p className="font-display text-lg font-semibold text-ink">Preview</p>
           {stale && (
@@ -384,7 +410,7 @@ export function TeamAllocation({
             </Alert>
           )}
           <ol className="space-y-2">
-            {preview.allocation.members.map((m, index) => {
+            {allocation.members.map((m, index) => {
               const name = characterName(m.characterId);
               const baselineScore = m.baseline?.score ?? null;
               const change =
@@ -433,18 +459,19 @@ export function TeamAllocation({
             })}
           </ol>
           <p className="text-xs text-fog">
-            Greedy result: members earlier in the order took first pick. Reorder and run again to compare.
+            Members earlier in this order took first pick. Only members with a build can be saved or equipped.
           </p>
           <button
             type="button"
             onClick={handleSave}
-            disabled={stale || drafts.length === 0 || saving || preview.savedIds !== null}
+            disabled={stale || drafts.length === 0 || saving || saved}
             className={btnPrimary}
           >
-            {preview.savedIds !== null ? 'Saved' : `Save as ${drafts.length} ${drafts.length === 1 ? 'build' : 'builds'}`}
+            {saved ? 'Saved' : `Save as ${drafts.length} ${drafts.length === 1 ? 'build' : 'builds'}`}
           </button>
           <MarkEquipped
-            allocation={preview.allocation}
+            key={preview.selected}
+            allocation={allocation}
             echoes={echoes}
             stale={stale}
             characterName={characterName}

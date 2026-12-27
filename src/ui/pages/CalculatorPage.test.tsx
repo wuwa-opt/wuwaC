@@ -289,7 +289,9 @@ describe('CalculatorPage', () => {
   });
 
   it('passes the sonata lock through to the optimizer request', async () => {
-    setupScorable();
+    const echoes = setupScorable();
+    const defs = ['hooscamp', 'chirpuff', 'traffic-illuminator', 'dwarf-cassowary', 'fusion-warrior'];
+    useInventoryStore.setState({ echoes: echoes.map((e, i) => ({ ...e, echoDefId: defs[i] })) });
     const user = userEvent.setup();
     render(<CalculatorPage />);
 
@@ -391,6 +393,70 @@ describe('CalculatorPage', () => {
       if (buff.id === stellarealm.id) continue;
       expect(buff.windowDurationSeconds).toBeDefined();
       expect(state.globalBuffIds).not.toContain(buff.id);
+    }
+  });
+});
+
+describe('Calculator comparison and saved timelines', () => {
+  it('compares saved, equipped, shared and optimized Echoes without applying them', async () => {
+    const picks = setupScorable();
+    const extra: OwnedEcho = { ...picks[0], id: 'extra', label: 'Replacement', mainStat: { stat: 'critRate', value: 0.17 } };
+    const inventory = [...picks, extra].map((e, i) => ({ ...e, equippedTo: i === 0 ? null : 'jiyan' }));
+    const ids: [string, string, string, string, string] = [picks[1].id, picks[2].id, picks[3].id, picks[4].id, extra.id];
+    const original = useCalculatorStore.getState().echoIds;
+    const reference = picks.map((e, i) => ({ ...e, id: 'ref:' + i, label: 'Shared ' + i }));
+    useCalculatorStore.setState({ comparisonEchoes: reference, draftSource: 'Shared Jiyan' });
+    useInventoryStore.setState({ echoes: inventory });
+    useLibraryStore.setState({ builds: [{
+      id: 'one', name: 'Other run', characterId: 'jiyan', weaponId: 'verdant-summit', score: 9999999,
+      echoIds: ids, updatedAt: '2026-01-01', objectiveId: 'Rotation DPR',
+    }] });
+    canned.builds[0].echoIds = ids;
+    const user = userEvent.setup();
+    render(<CalculatorPage />);
+    await user.click(screen.getByText('Compare builds'));
+    const select = await screen.findByLabelText('Build B');
+    await user.selectOptions(select, 'build:one');
+    const comparison = screen.getByRole('table', { name: 'Build comparison' });
+    expect(comparison).toHaveTextContent('+17 pp');
+    expect(comparison).toHaveTextContent('Rotation DPR');
+    expect(comparison).not.toHaveTextContent('9,999,999');
+    expect(screen.getByText('In')).toBeInTheDocument();
+    expect(screen.getByText('Out')).toBeInTheDocument();
+    await user.selectOptions(select, 'equipped');
+    expect(screen.getByLabelText(/Equipped main Echo/)).toBeInTheDocument();
+    await user.selectOptions(select, 'shared');
+    expect(screen.getByText(/Shared Echoes are separate/)).toBeInTheDocument();
+    expect(screen.getByText('1. Shared 0')).toBeInTheDocument();
+    await user.click(screen.getByText('Compare builds'));
+    await user.click(screen.getByRole('button', { name: /find best builds/i }));
+    await user.click(await screen.findByText('Compare this result'));
+    expect(await screen.findByLabelText('Build B')).toHaveValue('optimized');
+    expect(screen.getByRole('table', { name: 'Build comparison' })).toHaveTextContent('+17 pp');
+    expect(useCalculatorStore.getState().echoIds).toEqual(original);
+    expect(useInventoryStore.getState().echoes).toEqual(inventory);
+  });
+
+  it('saves, reloads and removes a rotation with confirmation', async () => {
+    const { db } = await import('../../state/db.ts');
+    await db.rotations.clear();
+    setupScorable();
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<CalculatorPage />);
+      await user.click(screen.getByText(/My rotations/));
+      await user.type(screen.getByLabelText('Rotation name'), 'Burst');
+      await user.click(screen.getByRole('button', { name: 'Save rotation' }));
+      expect(await screen.findByText('Saved Burst.')).toBeInTheDocument();
+      await user.click(await screen.findByRole('button', { name: 'Load rotation' }));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(await screen.findByText('Loaded Burst.')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Delete rotation' }));
+      expect(await screen.findByText('Deleted Burst.')).toBeInTheDocument();
+      expect(await db.rotations.count()).toBe(0);
+    } finally {
+      confirm.mockRestore();
     }
   });
 });

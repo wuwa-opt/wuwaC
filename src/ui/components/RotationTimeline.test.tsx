@@ -88,6 +88,19 @@ function timedBuff(id: string, windowStartSeconds?: number, windowDurationSecond
   };
 }
 
+it.each([
+  ['camellya', 'Twining'], ['hsin', 'Thousand Lanterns'], ['xiangli-yao', 'Chain Rule'],
+])('labels the damaging outro for %s in the picker and timeline', (id, label) => {
+  const owner = loadBundledSnapshot().characters.find((c) => c.id === id)!;
+  const skill = owner.skills.find((s) => s.kind === 'outro')!;
+  const { onAddBlock } = renderTimeline({
+    character: owner, blocks: [{ ...timedBlock('trigger', ''), skillId: skill.id }],
+  });
+  fireEvent.click(screen.getByText(`${skill.label} (${label})`));
+  expect(onAddBlock).toHaveBeenCalledWith(skill.id, '', 10);
+  expect(screen.getByText(`${label} (one trigger)`)).toBeInTheDocument();
+});
+
 describe('RotationTimeline buff presets', () => {
   it('adds a manual sonata preset with its transcribed mods (Moonlit incoming)', async () => {
     const user = userEvent.setup();
@@ -201,7 +214,7 @@ describe('RotationTimeline action picker', () => {
 
 describe('RotationTimeline echo skill panel', () => {
   const lorelei: MainEchoSkill = {
-    echoName: 'Lorelei',
+    echoDefId: 'lorelei', echoName: 'Lorelei',
     cooldown: 25,
     hits: [{ label: 'Hit 1', motionValue: 4.05, flatDamage: 0, attribute: 'Havoc', scaling: 'ATK' }],
   };
@@ -215,7 +228,7 @@ describe('RotationTimeline echo skill panel', () => {
     expect(onAddBlock).toHaveBeenCalledOnce();
     expect(onAddBlock).toHaveBeenCalledWith('', 'Lorelei', 1, {
       damageKind: 'echoSkill',
-      echoName: 'Lorelei',
+      echoDefId: 'lorelei', echoName: 'Lorelei',
       echoMotionValue: 4.05,
       echoFlatDamage: 0,
       echoAttribute: 'Havoc',
@@ -225,7 +238,7 @@ describe('RotationTimeline echo skill panel', () => {
   });
 
   it('explains slot-1 echoes with no scorable hit instead of offering buttons', () => {
-    renderTimeline({ mainEchoSkill: { echoName: 'Diamondclaw', cooldown: 8, hits: [] } });
+    renderTimeline({ mainEchoSkill: { echoDefId: 'diamondclaw', echoName: 'Diamondclaw', cooldown: 8, hits: [] } });
 
     expect(screen.getByText(/no damaging skill to score/i)).toBeInTheDocument();
   });

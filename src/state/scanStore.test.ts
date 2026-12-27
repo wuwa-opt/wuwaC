@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OwnedEcho } from '../data/schema.ts';
 import fixtures from '../scanner/fixtures/panels.json';
 import type { FrameRead } from '../scanner/engine.ts';
@@ -371,4 +371,86 @@ describe('video scans', () => {
     expect(isPanelless({ echo: empty, flags: [] })).toBe(true);
     expect(isPanelless({ echo: { ...empty, cost: 4 }, flags: [] })).toBe(false);
   });
+});
+
+describe('shared frame queue', () => {
+  it('bounds preview and OCR together across selections and video, even on failure', async () => {
+    let active = 0;
+    let peak = 0;
+    const decoded: string[] = [];
+    const hold = async (image: Blob) => {
+      decoded.push((image as File).name);
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active--;
+    };
+    setScanDeps({
+      thumbnail: async (image) => {
+        await hold(image);
+        throw new Error('preview unavailable');
+      },
+      createReader: async () => async (image, parse) => {
+        await hold(image);
+        return fakeReader(image, parse);
+      },
+      scanVideo: async (_, options) => {
+        await options.onFrame(file('vid-seg05'), { start: 0, end: 1, pick: 0, alt: null });
+        return { duration: 1, segments: 1 };
+      },
+    });
+    const store = useScanStore.getState();
+    const first = store.addImages([file('bad'), file('blank'), file('removed')]);
+    const second = store.addImages([file('blank'), file('blank')]);
+    const video = store.addVideo(file('clip.mp4'));
+    store.remove(useScanStore.getState().items[2].id);
+    await Promise.all([first, second, video]);
+    expect(peak).toBe(2);
+    expect(decoded).not.toContain('removed');
+    expect(decoded).toHaveLength(10);
+    expect(useScanStore.getState().items.map((i) => i.status)).toEqual(['failed', 'done', 'done', 'done', 'done']);
+  });
+
+  it('clearing drops queued work and revokes late previews without starting OCR', async () => {
+    const releases: (() => void)[] = [];
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const createReader = vi.fn(async () => fakeReader);
+    setScanDeps({
+      thumbnail: () => new Promise((resolve) => releases.push(() => resolve('blob:late'))),
+      createReader,
+    });
+    const store = useScanStore.getState();
+    try {
+      const scanning = store.addImages(Array.from({ length: 10 }, () => file('blank')));
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      store.clear();
+      releases.forEach((release) => release());
+      await scanning;
+      expect(revoke).toHaveBeenCalledTimes(2);
+      expect(createReader).not.toHaveBeenCalled();
+      expect(useScanStore.getState().items).toEqual([]);
+    } finally {
+      revoke.mockRestore();
+    }
+  });
+});
+
+it('can cancel during grabber startup and immediately start another scan', async () => {
+  const store = useScanStore.getState();
+  const scanVideo = vi.fn(async () => ({ duration: 1, segments: 0 }));
+  setScanDeps({
+    thumbnail: async () => null,
+    createReader: async () => fakeReader,
+    openGrabber: (_, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+    scanVideo,
+  });
+  const scanning = store.addVideo(file('first.mp4'));
+  store.cancelVideo();
+  await scanning;
+  expect(useScanStore.getState().lastVideo?.cancelled).toBe(true);
+  expect(scanVideo).not.toHaveBeenCalled();
+  setScanDeps({ thumbnail: async () => null, createReader: async () => fakeReader, scanVideo });
+  await store.addVideo(file('next.mp4'));
+  expect(scanVideo).toHaveBeenCalledOnce();
 });

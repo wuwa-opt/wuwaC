@@ -105,8 +105,9 @@ export function createWorkerPool(
   };
 
   const acquire = (count: number): WorkerLike[] => {
-    clearTimer();
     const reused = idle.splice(0, count);
+    // A cancelled or failed run never calls release. Keep the timer for leftovers.
+    if (idle.length === 0) clearTimer();
     const spawned: WorkerLike[] = [];
     try {
       while (reused.length + spawned.length < count) {

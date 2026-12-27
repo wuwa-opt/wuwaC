@@ -360,6 +360,7 @@ describe('relevantStatsForObjective', () => {
           forteLevel: 1,
           activeBuffIds: [],
           damageKind: 'echoSkill',
+          echoDefId: 'lorelei',
           echoMotionValue: 4.05,
           echoAttribute: 'Havoc',
           echoScaling: 'HP',

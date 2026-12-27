@@ -60,6 +60,17 @@ describe('objectiveBuildsFor', () => {
 });
 
 describe('resolveMember', () => {
+  it('blocks saved rotations with ambiguous or conflicting slot 1 requirements', () => {
+    const skill = { damageKind: 'echoSkill' as const, skillId: '', motionName: 'Lorelei', forteLevel: 1, activeBuffIds: [] };
+    const resolve = (ids: (string | undefined)[]) => resolveMember(inputs({ builds: [mkBuild('echo', {
+      objective: { kind: 'rotation-dpr', blocks: ids.map((echoDefId) => ({ ...skill, echoDefId })),
+        buffs: [], globalBuffIds: [], crit: 'expected' },
+    })] }));
+    expect(resolve([undefined])).toMatchObject({ ok: false, reason: expect.stringMatching(/re-add/) });
+    expect(resolve(['one', 'two'])).toMatchObject({ ok: false, reason: expect.stringMatching(/Conflicting/) });
+    expect(resolve(['one', 'one']).ok).toBe(true);
+  });
+
   it('uses the newest objective build by default and the picked one when asked', () => {
     const builds = [mkBuild('old', { updatedAt: '2026-10-01T00:00:00.000Z' }), mkBuild('new', { updatedAt: '2026-10-21T00:00:00.000Z' })];
     const def = resolveMember(inputs({ builds }));

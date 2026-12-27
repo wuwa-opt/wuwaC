@@ -242,6 +242,7 @@ function randomBlock(
     block.tuneBreakMultiplier = maybe(rand, () => rand() * 3, valid ? 1 : 0.9);
   } else if (kind >= 0.07 && kind < 0.2) {
     block.damageKind = 'echoSkill';
+    block.echoDefId = 'lorelei';
     block.echoMotionValue = maybe(rand, () => rand() * 4, valid ? 1 : 0.95);
     block.echoAttribute = maybe(rand, () => pick(rand, ATTRIBUTES), valid ? 1 : 0.95);
     block.echoScaling = maybe(rand, () => pick(rand, ['ATK', 'HP', 'DEF'] as const));

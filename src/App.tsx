@@ -3,6 +3,7 @@ import { SECTIONS, initSectionRouting, useAppStore, type Section } from './state
 import { useThemeStore } from './state/theme.ts';
 import { CommandPalette } from './ui/components/palette.tsx';
 import { ErrorBoundary } from './ui/components/ErrorBoundary.tsx';
+import { BackupReminder } from './ui/components/BackupReminder.tsx';
 import { ImportHint } from './ui/components/ImportHint.tsx';
 import { Skeleton } from './ui/components/feedback.tsx';
 import { ToastHost } from './ui/components/ToastHost.tsx';
@@ -254,6 +255,7 @@ function App() {
       <main className="mx-auto max-w-6xl px-4 pt-6 pb-28 sm:px-6 sm:pt-8 md:pb-8 lg:px-10">
         <MovedBanner />
         <ImportHint />
+        <BackupReminder />
         <div key={activeSection} className="animate-tt-fade">
           <ErrorBoundary resetKey={activeSection}>
             <ActiveSection section={activeSection} />

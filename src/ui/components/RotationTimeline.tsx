@@ -8,7 +8,7 @@ import {
   characterTuneRuptureResponses,
   characterUsesHavocBane,
   characterUsesTuneStrain,
-  isBuffOnlySkill,
+  outroDamageLabel,
   isParameterMotionRow,
   type ResonanceMode,
 } from '../../domain/characterMods.ts';
@@ -44,6 +44,7 @@ type KitStatePatch = Partial<
 
 /** Slot-1 echo skill parsed for the "add Echo skill" panel (null = slot 1 empty/unknown). */
 export interface MainEchoSkill {
+  echoDefId: string;
   echoName: string;
   cooldown?: number;
   hits: EchoSkillHit[];
@@ -83,7 +84,7 @@ interface RotationTimelineProps {
     skillId: string,
     motionName: string,
     forteLevel: number,
-    options?: Pick<ActionBlock, 'damageKind' | 'statusType' | 'statusStacks' | 'tuneResponseStacks' | 'tuneBreakMultiplier' | 'echoName' | 'echoMotionValue' | 'echoFlatDamage' | 'echoAttribute' | 'echoScaling' | 'echoCooldown'>,
+    options?: Pick<ActionBlock, 'damageKind' | 'statusType' | 'statusStacks' | 'tuneResponseStacks' | 'tuneBreakMultiplier' | 'echoDefId' | 'echoName' | 'echoMotionValue' | 'echoFlatDamage' | 'echoAttribute' | 'echoScaling' | 'echoCooldown'>,
   ) => void;
   onRemoveBlock: (id: string) => void;
   onMoveBlock: (id: string, direction: -1 | 1) => void;
@@ -342,8 +343,7 @@ export function RotationTimeline(props: RotationTimelineProps) {
               const echoSubtitle = echoSkill
                 ? `${((block.echoMotionValue ?? 0) * 100).toFixed(1)}% ${block.echoAttribute ?? '?'}${(block.echoFlatDamage ?? 0) > 0 ? `+${block.echoFlatDamage}` : ''}${(block.echoScaling ?? 'ATK') !== 'ATK' ? `[${block.echoScaling}]` : ''}`
                 : null;
-              const lanceBlock = !specialKind && skill !== undefined &&
-                skill.motionValues.length === 0 && !isBuffOnlySkill(character.id, skill);
+              const outro = !specialKind && skill ? outroDamageLabel(character.id, skill, block.motionName) : null;
               const blockLabel = specialKind
                 ? (result?.label ?? (statusLabel ? `${statusLabel} DMG` : block.motionName !== '' ? `${block.motionName} (Tune)` : 'Tune Break DMG'))
                 : (skill?.label ?? block.skillId);
@@ -366,8 +366,8 @@ export function RotationTimeline(props: RotationTimelineProps) {
                             ? `coefficient ${block.tuneBreakMultiplier ?? '—'}`
                             : echoSkill
                               ? (echoSubtitle ?? 'Echo Skill')
-                              : lanceBlock
-                                ? 'Coordinated lance (one trigger)'
+                              : outro
+                                ? `${outro} (one trigger)`
                                 : block.motionName === '' ? 'No damage component' : block.motionName}
                         {result && !result.buffCarrier && (
                           <span className="text-ink"> · {Math.round(result.damage).toLocaleString()} dmg · {result.share.toFixed(1)}%</span>
@@ -398,8 +398,8 @@ export function RotationTimeline(props: RotationTimelineProps) {
                               ? `${block.motionName} · ${block.tuneResponseStacks ?? 0} trail stacks`
                               : echoSkill
                                 ? `Echo Skill · ${block.activeBuffIds.length} buff${block.activeBuffIds.length === 1 ? '' : 's'}`
-                                : lanceBlock
-                                ? `Coordinated lance · ${block.activeBuffIds.length} buff${block.activeBuffIds.length === 1 ? '' : 's'}`
+                                : outro
+                                ? `${outro} · ${block.activeBuffIds.length} buff${block.activeBuffIds.length === 1 ? '' : 's'}`
                                 : `Forte ${block.forteLevel} · ${block.activeBuffIds.length} buff${block.activeBuffIds.length === 1 ? '' : 's'}`}
                       </summary>
                       <div className="mt-2 grid gap-2 md:grid-cols-2">
@@ -741,17 +741,19 @@ export function RotationTimeline(props: RotationTimelineProps) {
                           ) : (
                             <div className="mt-1 space-y-1">
                               {buffs.map((buff) => {
+                                const global = globalBuffIds.includes(buff.id);
                                 const manual = block.activeBuffIds.includes(buff.id);
                                 const inWindow = buffAppliesAt(buff, starts[index]);
                                 return (
                                   <label key={buff.id} className="flex items-center gap-2 text-xs text-fog">
                                     <input
                                       type="checkbox"
-                                      checked={manual || inWindow}
-                                      disabled={inWindow && !manual}
+                                      checked={global || manual || inWindow}
+                                      disabled={global || (inWindow && !manual)}
                                       onChange={() => onToggleBlockBuff(block.id, buff.id)}
                                     />
                                     <span>[{buff.source}] {buff.label}</span>
+                                    {global && <span>global</span>}
                                     {inWindow && <span className="bg-panel-3 px-1 text-fog">window</span>}
                                   </label>
                                 );
@@ -802,28 +804,16 @@ export function RotationTimeline(props: RotationTimelineProps) {
               <p className="text-xs text-fog">{KIND_LABELS[kind]}</p>
               <div className="mt-1 flex flex-wrap gap-1">
                 {character.skills.filter((s) => s.kind === kind).flatMap((skill) => {
-                  if (skill.motionValues.length === 0 && !isBuffOnlySkill(character.id, skill)) {
-                    // Jiyan's outro lance: buff-carrier-shaped, scores damage.
-                    return (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        title={`${(JIYAN_OUTRO_LANCE_MV * 100).toFixed(1)}% ATK · Aero + coordinated buckets`}
-                        onClick={() => onAddBlock(skill.id, '', forteLevels[skill.id] ?? 10)}
-                        className="border-2 border-line-strong px-2 py-1 text-xs text-fog transition-terminal hover:border-fog hover:bg-panel-2 hover:text-ink"
-                      >
-                        {skill.label} (coordinated lance)
-                      </button>
-                    );
-                  }
+                  const trigger = outroDamageLabel(character.id, skill);
                   return skill.motionValues.length === 0 ? (
                     <button
                       key={skill.id}
                       type="button"
+                      title={trigger === 'coordinated lance' ? `${(JIYAN_OUTRO_LANCE_MV * 100).toFixed(1)}% ATK · Aero + coordinated buckets` : undefined}
                       onClick={() => onAddBlock(skill.id, '', forteLevels[skill.id] ?? 10)}
                       className="border-2 border-line-strong px-2 py-1 text-xs text-fog transition-terminal hover:border-fog hover:bg-panel-2 hover:text-ink"
                     >
-                      {skill.label} (buff carrier)
+                      {skill.label} ({trigger ?? 'buff carrier'})
                     </button>
                   ) : (
                     skill.motionValues.filter((motion) => !isHealingMotionRow(motion) && !isParameterMotionRow(character.id, motion.name)).map((motion) => (
@@ -937,6 +927,7 @@ export function RotationTimeline(props: RotationTimelineProps) {
                       type="button"
                       onClick={() => onAddBlock('', mainEchoSkill.echoName, 1, {
                         damageKind: 'echoSkill',
+                        echoDefId: mainEchoSkill.echoDefId,
                         echoName: mainEchoSkill.echoName,
                         echoMotionValue: hit.motionValue,
                         echoFlatDamage: hit.flatDamage,

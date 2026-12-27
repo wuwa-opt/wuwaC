@@ -1,9 +1,9 @@
 import type { StatKey } from './schema.ts';
 
 /**
- * Echo stat reference tables, transcribed from `wuwaCalcu/echostats.md`
- * (5-star, max-level reference values). Used to bound the inventory form's
- * sliders — never for damage math, which only reads stored echo rows.
+ * Echo stat reference tables, transcribed from `docs/echostats.md`
+ * (5-star, max-level reference values). Used by the inventory sliders and
+ * hypothetical upgrade previews. Actual builds use stored Echo values.
  *
  * Coverage is intentionally partial: pairs the reference does not list
  * (fixed secondaries, `dmgBonus:coordinated`, …) fall back to free numeric

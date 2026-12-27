@@ -11,6 +11,7 @@ import {
   characterUsesHavocBane,
   characterUsesTuneStrain,
   isBuffOnlySkill,
+  outroDamageLabel,
   isCoordinatedMotion,
   isParameterMotionRow,
   tuneResponseStackRate,
@@ -573,7 +574,16 @@ describe('coordinated-motion registry', () => {
     expect(missing).toEqual([]);
   });
 
-  it('treats Jiyan outro as damage, every other motion-less skill as buff-only', () => {
+  it.each([
+    ['jiyan', 'coordinated lance'], ['hsin', 'Thousand Lanterns'],
+    ['camellya', 'Twining'], ['xiangli-yao', 'Chain Rule'], ['yinlin', null],
+  ] as const)('identifies the outro trigger for %s', (id, expected) => {
+    const skill = snapshot.characters.find((c) => c.id === id)!.skills.find((s) => s.kind === 'outro')!;
+    expect(outroDamageLabel(id, skill)).toBe(expected);
+    expect(isBuffOnlySkill(id, skill)).toBe(expected === null);
+  });
+
+  it('checks the character and motion list when identifying buff carriers', () => {
     const jiyan = snapshot.characters.find((c) => c.id === 'jiyan')!;
     const outro = jiyan.skills.find((s) => s.kind === 'outro')!;
     const basic = jiyan.skills.find((s) => s.kind === 'basic')!;

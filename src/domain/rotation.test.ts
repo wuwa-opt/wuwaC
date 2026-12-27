@@ -3,7 +3,7 @@ import { loadBundledSnapshot } from '../data/index.ts';
 import { objectiveSpecSchema, ownedEchoSchema, rotationBlockSpecSchema, rotationBuffSpecSchema, type OwnedEcho, type RosterEntry } from '../data/schema.ts';
 import type { ResonanceMode } from './characterMods.ts';
 import { buildEnemyProfile } from './enemy.ts';
-import { blockStartTimes, buffAppliesAt, calculateRotation, isBlockStale, scoreRotationBlocks, type ActionBlock, type RotationBuff, type RotationInput } from './rotation.ts';
+import { blockStartTimes, buffAppliesAt, buffOnlyProblem, calculateRotation, isBlockStale, scoreRotationBlocks, type ActionBlock, type RotationBuff, type RotationInput } from './rotation.ts';
 import { scoreSheet } from './objectives.ts';
 import { resolveTeamBuffs } from './teamBuffs.ts';
 import { emptySheet } from './stats.ts';
@@ -48,7 +48,7 @@ function baseInput(blocks: ActionBlock[], buffs: RotationBuff[] = [], globalBuff
     character: jiyan,
     weapon: verdant,
     roster,
-    echoes: [echo('a'), echo('b'), echo('c'), echo('d'), echo('e')],
+    echoes: [{ ...echo('a'), echoDefId: blocks.some((b) => b.damageKind === 'echoSkill') ? 'lorelei' : 'hooscamp' }, echo('b'), echo('c'), echo('d'), echo('e')],
     sonataSets: snapshot.sonataSets,
     enemy: buildEnemyProfile('mob', 90, 0.1, 'Aero'),
     blocks,
@@ -183,10 +183,14 @@ describe('calculateRotation', () => {
   it('scores echo-skill blocks from their carried values', () => {
     const echoBlock: ActionBlock = {
       id: 'echo', skillId: '', motionName: 'Lorelei', forteLevel: 1, activeBuffIds: [],
-      damageKind: 'echoSkill', echoName: 'Lorelei', echoMotionValue: 4.05,
+      damageKind: 'echoSkill', echoDefId: 'lorelei', echoName: 'Lorelei', echoMotionValue: 4.05,
       echoAttribute: 'Havoc', echoCooldown: 25,
     };
-    const result = calculateRotation(baseInput([echoBlock]));
+    const input = baseInput([echoBlock]);
+    expect(() => calculateRotation({ ...input, mainEchoId: 'b' })).toThrow(/slot 1/);
+    expect(() => calculateRotation(baseInput([{ ...echoBlock, echoDefId: undefined }]))).toThrow(/re-add/);
+    expect(() => calculateRotation(baseInput([echoBlock, { ...echoBlock, echoDefId: 'other' }]))).toThrow(/Conflicting/);
+    const result = calculateRotation(input);
     expect(result.blocks).toHaveLength(1);
     expect(result.blocks[0].buffCarrier).toBe(false);
     expect(result.blocks[0].label).toBe('Lorelei (Echo Skill, 25s CD)');
@@ -198,17 +202,18 @@ describe('calculateRotation', () => {
     const buff: RotationBuff = { id: 'amp', label: 'AMP', source: 'test', mods: [{ stat: 'amplify', value: 0.2 }] };
     const mk = (activeBuffIds: string[]): ActionBlock => ({
       id: 'e', skillId: '', motionName: 'Lorelei', forteLevel: 1, activeBuffIds,
-      damageKind: 'echoSkill', echoName: 'Lorelei', echoMotionValue: 4.05, echoAttribute: 'Havoc',
+      damageKind: 'echoSkill', echoDefId: 'lorelei', echoName: 'Lorelei', echoMotionValue: 4.05, echoAttribute: 'Havoc',
     });
     const plain = calculateRotation(baseInput([mk([])]));
-    const buffed = calculateRotation(baseInput([mk(['amp'])], [buff]));
+    const buffed = calculateRotation(baseInput([mk(['amp', 'amp'])],
+      [{ ...buff, windowDurationSeconds: 5 }], ['amp', 'amp']));
     // DmgAmplifyTotal 1.2 vs 1.0 — every other term identical, ratio exactly 1.2.
     expect(buffed.dpr / plain.dpr).toBeCloseTo(1.2, 10);
   });
 
   it('throws descriptively on echo blocks without carried values', () => {
     expect(() => calculateRotation(
-      baseInput([{ id: 'e', skillId: '', motionName: 'X', forteLevel: 1, activeBuffIds: [], damageKind: 'echoSkill' }]),
+      baseInput([{ id: 'e', skillId: '', motionName: 'X', forteLevel: 1, activeBuffIds: [], damageKind: 'echoSkill', echoDefId: 'lorelei' }]),
     )).toThrow(/echoMotionValue/);
   });
 
@@ -237,7 +242,7 @@ describe('isBlockStale', () => {
   it('never flags self-contained echo-skill blocks', () => {
     expect(isBlockStale(jiyan, {
       id: 'e', skillId: '', motionName: 'Lorelei', forteLevel: 1, activeBuffIds: [],
-      damageKind: 'echoSkill', echoName: 'Lorelei', echoMotionValue: 4.05, echoAttribute: 'Havoc',
+      damageKind: 'echoSkill', echoDefId: 'lorelei', echoName: 'Lorelei', echoMotionValue: 4.05, echoAttribute: 'Havoc',
     })).toBe(false);
   });
 
@@ -600,7 +605,7 @@ describe('untimed backward compatibility', () => {
     ];
     const echoBlock: ActionBlock = {
       id: 'echo', skillId: '', motionName: 'Lorelei', forteLevel: 1, activeBuffIds: [],
-      damageKind: 'echoSkill', echoName: 'Lorelei', echoMotionValue: 4.05, echoAttribute: 'Havoc',
+      damageKind: 'echoSkill', echoDefId: 'lorelei', echoName: 'Lorelei', echoMotionValue: 4.05, echoAttribute: 'Havoc',
     };
     const untimed = [block('1', 'Stage 1 DMG'), block('2', 'Stage 2 DMG', { activeBuffIds: ['burst'] }), echoBlock];
     const timed = [
@@ -675,5 +680,25 @@ describe('untimed backward compatibility', () => {
       crit: 'expected',
     });
     expect(rebuilt.dpr).toBe(scored);
+  });
+});
+
+describe('buff-only rotation preflight', () => {
+  it('recognizes pure carriers and damaging prose outros without scoring a loadout', () => {
+    const yinlin = snapshot.characters.find((c) => c.id === 'yinlin')!;
+    const outro = yinlin.skills.find((s) => s.kind === 'outro')!;
+    const carrier = block('buff', '', { skillId: outro.id });
+    expect(buffOnlyProblem(yinlin, [carrier, carrier])).toMatch(/add a damaging action/i);
+    for (const id of ['jiyan', 'hsin', 'camellya', 'xiangli-yao']) {
+      const character = snapshot.characters.find((c) => c.id === id)!;
+      const skill = character.skills.find((s) => s.kind === 'outro')!;
+      expect(buffOnlyProblem(character, [{ ...carrier, skillId: skill.id }])).toBeUndefined();
+    }
+    for (const damageKind of ['negativeStatus', 'tuneBreak', 'tuneRupture', 'echoSkill'] as const) {
+      expect(buffOnlyProblem(yinlin, [carrier, { ...carrier, damageKind }])).toBeUndefined();
+    }
+    expect(buffOnlyProblem(yinlin, [{ ...carrier, forteLevel: 0 }])).toBeUndefined();
+    expect(buffOnlyProblem(yinlin, [{ ...carrier, skillId: 'unknown' }])).toBeUndefined();
+    expect(buffOnlyProblem(yinlin, [])).toBeUndefined();
   });
 });

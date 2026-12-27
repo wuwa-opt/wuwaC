@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   CharacterData,
   OwnedEcho,
@@ -11,8 +11,12 @@ import type {
 import type { ResonanceMode } from '../../domain/characterMods.ts';
 import type { CritMode, EnemyProfile } from '../../domain/damage.ts';
 import type { EnemySettings } from '../../domain/enemy.ts';
+import { buffOnlyProblem, requiredEchoDef } from '../../domain/rotation.ts';
+import { constraintProblem, orderedEchoIds, type EchoConstraints } from '../../optimizer/echoConstraints.ts';
+import { formatMinStats } from '../format.ts';
+import { EchoPins, type PinSettings } from './EchoPins.tsx';
 import { runOptimization, type OptimizationHandle } from '../../optimizer/worker.ts';
-import { selectCandidates, type OptimizeRequest, type SearchData, type SearchResult } from '../../optimizer/search.ts';
+import { selectCandidates, type OptimizeRequest, type SearchData, type SearchResult, type SonataLock } from '../../optimizer/search.ts';
 import { useCalculatorStore } from '../../state/calculator.ts';
 import { useLibraryStore } from '../../state/library.ts';
 import { MIN_STAT_FIELDS, parseMinStatTexts } from '../minStatFields.ts';
@@ -29,6 +33,9 @@ type Status =
   | { kind: 'error'; message: string };
 
 interface RotationOptimizerProps {
+  currentEchoIds?: readonly (string | null)[];
+  renderComparison?: (orderedIds: string[]) => React.ReactNode;
+  dataStamp?: string;
   character: CharacterData;
   weapon: WeaponData;
   roster: RosterEntry;
@@ -101,6 +108,30 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
   const [lockMode, setLockMode] = useState<'none' | 'five' | 'twoPlusTwo'>('none');
   const [lockSetA, setLockSetA] = useState('');
   const [lockSetB, setLockSetB] = useState('');
+  const [pins, setPins] = useState<PinSettings>({ slots: [], required: [], excluded: [], maxChanges: null });
+  const [pinCharacter, setPinCharacter] = useState(character.id);
+  if (character.id !== pinCharacter) {
+    setPinCharacter(character.id);
+    setPins({ slots: [], required: [], excluded: [], maxChanges: null });
+  }
+  const count = pins.required.length + pins.excluded.length + pins.slots.length + Number(pins.maxChanges !== null);
+  const constraints = useMemo((): EchoConstraints | undefined => {
+    if (!count) return undefined;
+    const current = props.currentEchoIds ?? [];
+    return {
+      requiredIds: pins.required,
+      excludedIds: pins.excluded,
+      pinnedSlots: Array.from({ length: 5 }, (_, i) => pins.slots.includes(i) ? current[i] ?? null : null),
+      ...(pins.maxChanges === null ? {} : {
+        changeLimit: { currentIds: current.filter((id): id is string => id !== null).sort(), maxChanges: pins.maxChanges },
+      }),
+    };
+  }, [count, props.currentEchoIds, pins]);
+  const sonataLock = useMemo((): SonataLock => lockMode === 'five'
+    ? { mode: 'five', setId: lockSetA }
+    : lockMode === 'twoPlusTwo'
+      ? { mode: 'twoPlusTwo', setIdA: lockSetA, setIdB: lockSetB }
+      : { mode: 'none' }, [lockMode, lockSetA, lockSetB]);
   // Candidate filters; the defaults search the whole inventory (as before).
   const [excludeEquipped, setExcludeEquipped] = useState(false);
   const [minLevel, setMinLevel] = useState('0');
@@ -119,13 +150,13 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
 
   const runRef = useRef<OptimizationHandle | null>(null);
   const runCounter = useRef(0);
-  useEffect(() => () => runRef.current?.cancel(), []);
+  const [runKey, setRunKey] = useState<string | null>(null);
 
   const echoLabels = useMemo(() => new Map(echoes.map((e) => [e.id, e.label ?? e.echoDefId])), [echoes]);
   const parsedMinLevel = Number(minLevel.trim());
   const minLevelValid = Number.isInteger(parsedMinLevel) && parsedMinLevel >= 0 && parsedMinLevel <= 25;
   const effectiveMinLevel = minLevelValid ? parsedMinLevel : 0;
-  const candidates = useMemo(
+  const filtered = useMemo(
     () =>
       selectCandidates(echoes, character.id, {
         excludeEquippedElsewhere: excludeEquipped,
@@ -133,6 +164,41 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
       }),
     [echoes, character.id, excludeEquipped, effectiveMinLevel],
   );
+  const candidates = useMemo(() => {
+    if (!pins.excluded.length) return filtered;
+    const excluded = new Set(pins.excluded);
+    return filtered.filter((e) => !excluded.has(e.id));
+  }, [filtered, pins.excluded]);
+  // Compare values, since Calculator can recreate props on a loadout change.
+  // Only pinned positions and the change limit depend on current picks.
+  // Keep large inventory and game data out of the per-keystroke work.
+  const poolKey = useMemo(
+    () => JSON.stringify([character, weapon, sonataSets, candidates]),
+    [character, weapon, sonataSets, candidates],
+  );
+  const inputKey = useMemo(() => JSON.stringify([
+    props.dataStamp, roster, enemy, enemySettings, resonanceMode,
+    blocks, buffs, globalBuffIds, crit, rotationTime,
+    topN, lockMode, lockSetA, lockSetB, minLevel, excludeEquipped, minTexts, constraints,
+  ]) + poolKey, [
+    poolKey, props.dataStamp, roster, enemy, enemySettings, resonanceMode,
+    blocks, buffs, globalBuffIds, crit, rotationTime,
+    topN, lockMode, lockSetA, lockSetB, minLevel, excludeEquipped, minTexts, constraints,
+  ]);
+  useLayoutEffect(() => () => {
+    runCounter.current += 1;
+    runRef.current?.cancel();
+    runRef.current = null;
+  }, [inputKey]);
+  // Discard before rendering any comparisons or actions, even if the edit is later undone.
+  if (runKey !== null && runKey !== inputKey) {
+    setRunKey(null);
+    setLastRun(null);
+    setResult(null);
+    setSavingKey(null);
+    setStatus({ kind: 'error', message: 'Search inputs changed. Run Find best builds again.' });
+  }
+
   const activeMins = MIN_STAT_FIELDS.filter(({ stat }) => (minTexts[stat]?.trim() ?? '') !== '').length;
   const tooFew = echoes.length < 5;
   const tooFewCandidates = candidates.length < 5;
@@ -140,7 +206,20 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
   // the 5-piece lock is 10-25x faster, 2+2 only ~1.4-1.7x. Smaller pools finish
   // in about a second unlocked, so the tip only appears where it can matter.
   const showLockTip = lockMode !== 'five' && candidates.length >= LOCK_TIP_MIN_CANDIDATES;
-  const canRun = blocks.length > 0 && !tooFew && !tooFewCandidates;
+  const searchProblem = useMemo(() => {
+    const problem = buffOnlyProblem(character, blocks);
+    if (problem) return problem;
+    if (pins.slots.some((slot) => !props.currentEchoIds?.[slot])) return 'A pinned slot is empty. Pick an Echo or unpin the slot.';
+    if (sonataLock.mode === 'five' && !sonataLock.setId) return undefined;
+    if (sonataLock.mode === 'twoPlusTwo' && (!sonataLock.setIdA || !sonataLock.setIdB || sonataLock.setIdA === sonataLock.setIdB)) return undefined;
+    try {
+      return constraintProblem(filtered, constraints ?? {}, sonataLock, 12, requiredEchoDef(blocks),
+        (id) => sonataSets.find((set) => set.id === id)?.name ?? id);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }, [blocks, character, filtered, constraints, pins.slots, props.currentEchoIds, sonataLock, sonataSets]);
+  const canRun = !searchProblem && blocks.length > 0 && !tooFew && !tooFewCandidates;
 
   const handleRun = (): void => {
     const parsedTopN = Number(topN.trim());
@@ -169,12 +248,8 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
     const data: SearchData = { character, weapon, roster, echoes: candidates, sonataSets, enemy, resonanceMode };
     const request: OptimizeRequest = {
       costBudget: 12,
-      sonataLock:
-        lockMode === 'five'
-          ? { mode: 'five', setId: lockSetA }
-          : lockMode === 'twoPlusTwo'
-            ? { mode: 'twoPlusTwo', setIdA: lockSetA, setIdB: lockSetB }
-            : { mode: 'none' },
+      sonataLock,
+      ...(constraints && { echoConstraints: constraints }),
       objective: { kind: 'rotation-dpr', blocks, buffs, globalBuffIds, crit },
       ...(minStats === undefined ? {} : { minStats }),
       topN: parsedTopN,
@@ -184,6 +259,8 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
     const runId = (runCounter.current += 1);
     const handle = runOptimization(data, request);
     runRef.current = handle;
+    setRunKey(inputKey);
+    setSavingKey(null);
     setResult(null);
     setStatus({ kind: 'running', evaluated: 0, total: 0 });
     handle.onProgress((evaluated, total) => {
@@ -192,12 +269,15 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
     void handle.promise.then(
       (searchResult) => {
         if (runCounter.current !== runId) return;
+        runRef.current = null;
         setResult(searchResult);
         setLastRun({ data, request, enemy: usedEnemy });
         setStatus({ kind: 'done' });
       },
       (err: unknown) => {
         if (runCounter.current !== runId) return;
+        runRef.current = null;
+        setRunKey(null);
         setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
       },
     );
@@ -211,14 +291,12 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
     runRef.current?.cancel();
     runRef.current = null;
     runCounter.current += 1;
+    setRunKey(null);
     setStatus({ kind: 'idle' });
   };
 
-  /** Slot order for apply/save: winning main echo first (slot 1), rest sorted. */
-  const slotOrder = (echoIds: string[], mainEchoId: string | undefined): [string, string, string, string, string] => {
-    const rest = echoIds.filter((id) => id !== mainEchoId).sort();
-    return (mainEchoId === undefined ? rest : [mainEchoId, ...rest]) as [string, string, string, string, string];
-  };
+  const slotOrder = (ids: string[], main: string | undefined) =>
+    orderedEchoIds(ids, main, lastRun?.request.echoConstraints?.pinnedSlots, props.currentEchoIds);
 
   const handleSave = async (echoIds: string[], mainEchoId: string | undefined): Promise<void> => {
     if (!lastRun || saveName.trim() === '') return;
@@ -315,6 +393,11 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
           </label>
         </div>
         <div className="mt-3">
+          <Collapsible title={<span className="text-base">Echo pins and exclusions{count > 0 && ` (${count} active)`}</span>}>
+            <EchoPins echoes={echoes} current={props.currentEchoIds ?? []} value={pins} onChange={setPins} />
+          </Collapsible>
+        </div>
+        <div className="mt-3">
           <Collapsible title={<span className="text-base">{`Minimum stats${activeMins > 0 ? ` (${activeMins} set)` : ''}`}</span>}>
             <p className="mt-1 text-xs text-fog">
               Only builds whose stats meet every minimum count. Leave a box empty for no minimum.
@@ -339,8 +422,8 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
         <p className="mt-2 text-xs text-fog tnum">
           Searching {candidates.length.toLocaleString()} of {echoes.length.toLocaleString()} echoes, in every layout
           up to 12 cost (e.g. 4-4-1-1-1 and 4-3-3-1-1).
-          {tooFewCandidates && ' Loosen the filters: at least 5 are needed.'}
         </p>
+        {searchProblem && <Alert tone="danger">{searchProblem}</Alert>}
         {showLockTip && (
           <p className="mt-1 text-xs text-fog">
             Tip: a 5-piece Sonata lock makes the search many times faster (a 2+2 lock helps much less). If you already
@@ -375,7 +458,16 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
       {status.kind === 'done' && result && (
         <div className="mt-3">
           {result.builds.length === 0 ? (
-            <p className="text-xs text-fog">No valid builds — try loosening the minimum stats, the Sonata lock or the Echo filters.</p>
+            <div className="space-y-1 text-xs text-fog">
+              <p>No valid builds met all search conditions.</p>
+              {result.unreachableMinimums ? (
+                <p>No layout in this pool can reach {formatMinStats(result.unreachableMinimums)}. Lower these minimums or allow more Echoes.</p>
+              ) : lastRun?.request.minStats && <p>Try lowering or clearing the minimums for {formatMinStats(lastRun.request.minStats)}.</p>}
+              {count > 0 && <p>Release a pinned slot, undo exclusions or allow more Echo changes.</p>}
+              {lockMode !== 'none' && <p>Try removing the Sonata lock. Duplicate Echo definitions count only once per set.</p>}
+              {(excludeEquipped || effectiveMinLevel > 0) && <p>Try relaxing the level or equipment filters.</p>}
+              <p>Check that five eligible Echoes fit within 12 cost.</p>
+            </div>
           ) : (
             <ol className="space-y-2">
               {result.builds.map((build, i) => {
@@ -384,9 +476,9 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
                 const uplift = currentDpr !== null && currentDpr > 0
                   ? ((build.score - currentDpr) / currentDpr) * 100
                   : null;
-                const labels = build.echoIds.map((id) => {
+                const labels = slotOrder(build.echoIds, build.mainEchoId).map((id, slot) => {
                   const label = echoLabels.get(id) ?? id;
-                  return id === build.mainEchoId ? `${label} (main)` : label;
+                  return slot === 0 ? `${label} (main)` : label;
                 });
                 return (
                   <li key={key} className="border-2 border-line bg-canvas px-4 py-3">
@@ -457,6 +549,7 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
                         </button>
                       )}
                     </div>
+                    {props.renderComparison?.(slotOrder(build.echoIds, build.mainEchoId))}
                   </li>
                 );
               })}

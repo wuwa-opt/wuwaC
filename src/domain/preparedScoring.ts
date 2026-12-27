@@ -2,7 +2,7 @@ import { STAT_KEYS } from '../data/constants.ts';
 import type { RotationBlockSpec, RotationBuffSpec, StatKey } from '../data/schema.ts';
 import { camellyaOutroTwiningSpec } from './camellya.ts';
 import { cartethyiaConvictionCritDmg, cartethyiaMotionMultiplier } from './cartethyia.ts';
-import { characterResonanceModes, characterSkillMods, isCoordinatedMotion } from './characterMods.ts';
+import { characterResonanceModes, characterSkillMods, isBuffOnlySkill, isCoordinatedMotion } from './characterMods.ts';
 import {
   computeBaseAbilityDamage,
   computeBaseDamage,
@@ -30,7 +30,7 @@ import {
 import { hsinOutroSpec } from './hsin.ts';
 import { jiyanOutroLanceSpec } from './jiyan.ts';
 import { havocBaneDefReduction } from './negativeStatus.ts';
-import { blockStartTimes, buffAppliesAt, type CharacterBases, type ScoreRotationInput } from './rotation.ts';
+import { actionBuffIds, blockStartTimes, type CharacterBases, type ScoreRotationInput } from './rotation.ts';
 import { computeAbilityStat, emptySheet, type StatSheet } from './stats.ts';
 import { xiangliyaoOutroChainRuleSpec } from './xiangliyao.ts';
 import { xuanlingBaneTargetAmplify } from './xuanling.ts';
@@ -300,17 +300,7 @@ function prepareBlock(block: RotationBlockSpec, bases: CharacterBases, input: Sc
       resonanceMode,
     });
   }
-  // Same buff-carrier test as scoreRotationBlocks (outro specs at their
-  // default chain rank: only whether one exists matters here).
-  if (
-    skill.motionValues.length === 0 &&
-    jiyanOutroLanceSpec(characterId, skill, block.motionName) === null &&
-    camellyaOutroTwiningSpec(characterId, skill, block.motionName) === null &&
-    xiangliyaoOutroChainRuleSpec(characterId, skill, block.motionName) === null &&
-    hsinOutroSpec(characterId, skill, block.motionName) === null
-  ) {
-    return null;
-  }
+  if (isBuffOnlySkill(characterId, skill, block.motionName)) return null;
   return prepareDamage({
     baseAtk: bases.baseAtk,
     baseHp: bases.baseHp,
@@ -354,7 +344,8 @@ export function prepareRotationDpr(bases: CharacterBases, input: ScoreRotationIn
     );
   }
   const buffsById = new Map(buffs.map((b) => [b.id, b]));
-  const globalMods = buffModList(buffsById, globalBuffIds);
+  const globals = new Set(globalBuffIds);
+  const globalMods = buffModList(buffsById, [...globals]);
   const starts = blockStartTimes(blocks);
 
   const variantByKey = new Map<string, number>();
@@ -364,11 +355,7 @@ export function prepareRotationDpr(bases: CharacterBases, input: ScoreRotationIn
     if (!Number.isInteger(block.forteLevel) || block.forteLevel < 1) {
       throw new Error(`forte level must be a whole number of 1 or more, got ${block.forteLevel}`);
     }
-    const manual = new Set([...globalBuffIds, ...block.activeBuffIds]);
-    const windowedIds = buffs
-      .filter((buff) => !manual.has(buff.id) && buffAppliesAt(buff, starts[index]))
-      .map((buff) => buff.id);
-    const ids = [...block.activeBuffIds, ...windowedIds].filter((id) => buffsById.has(id));
+    const ids = actionBuffIds(block, buffs, globals, starts[index]).filter((id) => buffsById.has(id));
     const score = prepareBlock(block, bases, input);
     if (score === null) return;
     const key = JSON.stringify(ids);

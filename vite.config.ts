@@ -8,6 +8,7 @@ import { loadEnv, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { defineConfig } from 'vitest/config'
 import { buildGamedataPublication, GAMEDATA_MANIFEST_PATH } from './src/data/gamedataPublication.ts'
+import { matchesOcrAsset } from './src/ocrRoute.ts'
 import { CANONICAL_URL, parseMovedTo } from './src/site.ts'
 
 // Must match the GitHub Pages repo path (https://wuwa-opt.github.io/wuwaC/).
@@ -199,6 +200,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Handle OCR requests on the first visit as soon as installation
+        // completes. Updates still wait for the user to accept the prompt.
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,png,gif,woff2}'],
         // ~7 MB of OCR runtime: never precached (most visitors never scan);
         // cached on first scan by the `wuwa-ocr` route below instead.
@@ -214,7 +218,7 @@ export default defineConfig({
             // Echo scanner OCR runtime (same-origin, version in the path).
             // tesseract.js's own IndexedDB cache is disabled in
             // scanner/engine.ts — its store name is unprefixed.
-            urlPattern: ({ url }) => url.pathname.startsWith(`${BASE}ocr/`),
+            urlPattern: matchesOcrAsset,
             handler: 'CacheFirst',
             options: {
               cacheName: 'wuwa-ocr',

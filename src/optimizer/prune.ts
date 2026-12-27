@@ -5,6 +5,7 @@ import { hsinOutroSpec } from '../domain/hsin.ts';
 import { jiyanOutroLanceSpec } from '../domain/jiyan.ts';
 import type { ObjectiveSpec } from '../domain/objectives.ts';
 import { resolveObjectiveSkill } from '../domain/objectives.ts';
+import { requiredEchoDef } from '../domain/rotation.ts';
 import { hasMainEchoBonus } from '../domain/stats.ts';
 import { xiangliyaoOutroChainRuleSpec } from '../domain/xiangliyao.ts';
 
@@ -268,6 +269,7 @@ export function statPolarity(stat: StatKey, objectiveKind?: ObjectiveSpec['kind'
 
 /** What one objective needs from the character to prune (see `pruneInputs`). */
 export interface PruneInputs {
+  requiredDef?: string;
   /** The resolved skill of an `expected-damage` objective; undefined for other kinds. */
   skill: CharacterSkill | undefined;
   relevantStats: StatKey[];
@@ -311,10 +313,12 @@ export function pruneInputs(
     if (stat === 'resistancePenetration') return hasMinResPen ? 0 : -1;
     return 1;
   };
+  const requiredDef = objective.kind === 'rotation-dpr' ? requiredEchoDef(objective.blocks) : undefined;
   return {
+    requiredDef,
     skill,
     relevantStats,
-    isMainCarrier: (echoDefId) => hasMainEchoBonus(character.id, echoDefId),
+    isMainCarrier: (echoDefId) => echoDefId === requiredDef || hasMainEchoBonus(character.id, echoDefId),
     polarityOf,
   };
 }
@@ -326,6 +330,8 @@ export interface PruneResult {
 }
 
 export interface PruneOptions {
+  /** These owned copies may be mandatory, or count toward a change limit. */
+  protectedIds?: ReadonlySet<string>;
   /** The request's cost budget; bounds how many same-cost echoes share a combo. */
   costBudget: number;
   /** Ranked results requested; each extra rank needs one extra dominator. */
@@ -507,7 +513,7 @@ export function pruneDominated(
 
     const keptIndices: number[] = [];
     for (const idx of bucket) {
-      if (keptIndices.length < required) {
+      if (keptIndices.length < required || options.protectedIds?.has(echoes[idx].id)) {
         keptIndices.push(idx);
         continue;
       }

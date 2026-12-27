@@ -90,6 +90,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('round-trips Echo sources and flags mismatched and legacy slot 1 skills', async () => {
+  const payload = shared();
+  const block = { damageKind: 'echoSkill' as const, skillId: '', motionName: 'Lorelei', forteLevel: 1,
+    activeBuffIds: [], echoDefId: 'lorelei', echoAttribute: 'Havoc' as const, echoMotionValue: 4.05 };
+  payload.objective = { kind: 'rotation-dpr', blocks: [block], buffs: [], globalBuffIds: [], crit: 'expected' };
+  expect(await decodeShareLink(await encodeSharedBuild(payload))).toEqual({ version: 2, shared: payload });
+  expect(viewSharedBuild(payload, snapshot).issues.join()).toMatch(/lorelei in slot 1/);
+  payload.objective.blocks = [{ ...block, echoDefId: undefined }];
+  expect(viewSharedBuild(sharedBuildSchema.parse(payload), snapshot).issues.join()).toMatch(/re-add/);
+});
+
 describe('locked Echoes', () => {
   it('never leak into a share link', async () => {
     const locked = inventory.map((e) => ({ ...e, locked: true as const }));

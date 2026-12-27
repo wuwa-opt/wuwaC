@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { loadBundledSnapshot } from '../data/index.ts';
 import type { Build, RosterEntry, Team } from '../data/schema.ts';
-import { BACKUP_FORMAT, createBackup, parseBackup, restoreBackup } from './backup.ts';
+import { BACKUP_FORMAT, backupConflicts, createBackup, parseBackup, restoreBackup } from './backup.ts';
 import { db } from './db.ts';
 import { useInventoryStore } from './inventory.ts';
 import { useRosterStore } from './roster.ts';
@@ -51,7 +51,7 @@ function lcg(seed: number): () => number {
 const echoes = buildSeedEchoes(loadBundledSnapshot().echoDefs, 3, lcg(7));
 
 async function clearAll(): Promise<void> {
-  await Promise.all([db.ownedEchoes.clear(), db.roster.clear(), db.builds.clear(), db.teams.clear()]);
+  await Promise.all([db.ownedEchoes.clear(), db.roster.clear(), db.builds.clear(), db.teams.clear(), db.rotations.clear()]);
 }
 
 async function seedAll(): Promise<void> {
@@ -68,11 +68,11 @@ beforeEach(async () => {
 });
 
 describe('backup', () => {
-  it('createBackup captures all four user tables with a fixed header', async () => {
+  it('createBackup captures all five user tables with a fixed header', async () => {
     await seedAll();
     const backup = await createBackup(new Date('2026-10-09T12:00:00.000Z'));
     expect(backup.format).toBe(BACKUP_FORMAT);
-    expect(backup.version).toBe(1);
+    expect(backup.version).toBe(2);
     expect(backup.exportedAt).toBe('2026-10-09T12:00:00.000Z');
     expect(backup.tables.ownedEchoes).toHaveLength(3);
     expect(backup.tables.roster).toEqual([entry]);
@@ -87,7 +87,7 @@ describe('backup', () => {
 
     const counts = await restoreBackup(parseBackup(json), 'replace');
 
-    expect(counts).toEqual({ ownedEchoes: 3, roster: 1, builds: 1, teams: 1 });
+    expect(counts).toEqual({ ownedEchoes: 3, roster: 1, builds: 1, teams: 1, rotations: 0 });
     expect(await db.ownedEchoes.count()).toBe(3);
     expect(await db.roster.get('jiyan')).toEqual(entry);
     expect(await db.builds.get('build-1')).toEqual(build);
@@ -129,6 +129,29 @@ describe('backup', () => {
     expect(await db.teams.count()).toBe(0);
   });
 
+  it.each(['ownedEchoes', 'roster', 'builds', 'teams'] as const)('rejects duplicate keys in %s before replacement', async (table) => {
+    await seedAll();
+    const backup = await createBackup();
+    const rows = backup.tables[table];
+    const bad = { ...backup, tables: { ...backup.tables, [table]: [...rows, rows[0]] } };
+    await db.teams.update(team.id, { name: 'Protected' });
+    expect(() => parseBackup(bad)).toThrow(/Duplicate primary key/);
+    await expect(restoreBackup(bad, 'replace')).rejects.toThrow(/Duplicate primary key/);
+    expect((await db.teams.get(team.id))?.name).toBe('Protected');
+  });
+
+  it('counts matching keys and rechecks them when keeping current rows', async () => {
+    await seedAll();
+    const backup = await createBackup();
+    await db.teams.clear();
+    expect(await backupConflicts(backup)).toEqual({ ownedEchoes: 3, roster: 1, builds: 1, teams: 0, rotations: 0 });
+    await db.teams.add({ ...team, name: 'Current' });
+    await db.builds.clear();
+    expect(await restoreBackup(backup, 'keep-current')).toEqual({ ownedEchoes: 0, roster: 0, builds: 1, teams: 0, rotations: 0 });
+    expect((await db.teams.get(team.id))?.name).toBe('Current');
+    expect(await db.builds.get(build.id)).toEqual(build);
+  });
+
   it('merge overwrites same-id rows with the backup copy', async () => {
     await db.teams.add(team);
     const backup = await createBackup();
@@ -140,7 +163,7 @@ describe('backup', () => {
 
   it('rejects non-backups and invalid rows without writing', async () => {
     expect(() => parseBackup([build])).toThrow(/not a valid WuWa Optimizer backup/);
-    expect(() => parseBackup({ format: BACKUP_FORMAT, version: 2, exportedAt: '', tables: {} })).toThrow(
+    expect(() => parseBackup({ format: BACKUP_FORMAT, version: 3, exportedAt: '', tables: {} })).toThrow(
       /at version/,
     );
     const bad = {
@@ -153,7 +176,7 @@ describe('backup', () => {
     expect(await db.roster.count()).toBe(0);
   });
 
-  describe('saved build context (optional field, backup format stays v1)', () => {
+  describe('saved build context (optional field, v1 compatibility)', () => {
     const withContext: Build = {
       ...build,
       id: 'build-ctx',
@@ -177,14 +200,14 @@ describe('backup', () => {
     it('round-trips a build with context through JSON backup and restore', async () => {
       await db.builds.add(withContext);
       const json = JSON.parse(JSON.stringify(await createBackup())) as unknown;
-      expect((json as { version: number }).version).toBe(1);
+      expect((json as { version: number }).version).toBe(2);
       await clearAll();
       await restoreBackup(parseBackup(json), 'replace');
       expect(await db.builds.get('build-ctx')).toEqual(withContext);
     });
   });
 
-  describe('run settings on builds and priority on teams (optional fields, backup stays v1)', () => {
+  describe('run settings on builds and priority on teams (optional fields, v1 compatibility)', () => {
     const withSettings: Build = {
       ...build,
       id: 'build-settings',
@@ -214,7 +237,7 @@ describe('backup', () => {
       await db.builds.add(withSettings);
       await db.teams.add(ordered);
       const json = JSON.parse(JSON.stringify(await createBackup())) as unknown;
-      expect((json as { version: number }).version).toBe(1);
+      expect((json as { version: number }).version).toBe(2);
       await clearAll();
       await restoreBackup(parseBackup(json), 'replace');
       expect(await db.builds.get('build-settings')).toEqual(withSettings);

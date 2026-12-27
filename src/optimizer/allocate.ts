@@ -1,3 +1,4 @@
+import { buffOnlyProblem } from '../domain/rotation.ts';
 import type { ObjectiveSpec, OwnedEcho } from '../data/schema.ts';
 import { effectiveMinStats, type MinStats } from './minStats.ts';
 import { selectCandidates, type OptimizeRequest, type RankedBuild, type SearchData, type SearchResult } from './search.ts';
@@ -9,8 +10,8 @@ import { runOptimization, type OptimizationHandle } from './worker.ts';
  * Greedy, NOT a joint optimum. Members are searched one at a time in
  * priority order with the existing exact search; each member searches the
  * pool minus the Echoes earlier members took. Every step is exactly optimal
- * given the earlier picks, but a different priority order can give a better
- * total, and nothing here claims otherwise.
+ * given the earlier picks, but comparing every priority order still
+ * cannot guarantee a joint optimum. Scores stay separate by character.
  *
  * - The pool ignores `equippedTo` (re-allocating is the point) and honours
  *   `minLevel`. Locked Echoes stay in the pool (lock protects from deletion
@@ -75,6 +76,9 @@ export interface AllocationResult {
 
 export interface AllocationProgress {
   phase: 'baseline' | 'search';
+  /** One-based order number, only during comparison searches. */
+  order?: number;
+  orderCount?: number;
   /** 0-based member index within the phase. */
   index: number;
   count: number;
@@ -162,7 +166,8 @@ function runStep(
       handle.cancel();
       reject(new AllocationAborted());
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
     handle.promise.then(
       (result) => {
         signal?.removeEventListener('abort', onAbort);
@@ -195,12 +200,47 @@ function failure(member: AllocationMember, err: unknown): Error {
 }
 
 export async function runAllocation(plan: AllocationPlan, options: AllocationOptions = {}): Promise<AllocationResult> {
+  const [result] = await runOrders(plan, [plan.members.map((_, i) => i)], options);
+  return result;
+}
+
+/** The supplied priority comes first. Never rank unlike member objectives by a team total. */
+export async function compareAllocationOrders(
+  plan: AllocationPlan, options: AllocationOptions = {},
+): Promise<AllocationResult[]> {
+  if (plan.members.length !== 3 || new Set(plan.members.map((m) => m.characterId)).size !== 3) {
+    throw new Error('Choose three different characters to compare priority orders.');
+  }
+  return runOrders(plan, [
+    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+  ], options);
+}
+
+async function runOrders(
+  plan: AllocationPlan, orders: number[][], options: AllocationOptions,
+): Promise<AllocationResult[]> {
   const run = options.run ?? runOptimization;
   const { signal } = options;
   const count = plan.members.length;
-  const emit = (phase: AllocationProgress['phase'], index: number, characterId: string) =>
-    (evaluated: number, total: number): void =>
-      options.onProgress?.({ phase, index, count, characterId, evaluated, total });
+  const emit = (phase: AllocationProgress['phase'], index: number, characterId: string, order?: number) =>
+    (evaluated: number, total: number): void => {
+      if (!signal?.aborted) options.onProgress?.({
+        phase, index, count, characterId, evaluated, total,
+        ...(order === undefined ? {} : { order, orderCount: orders.length }),
+      });
+    };
+
+  // Per invocation: a member index fixes every scoring input, and the
+  // ordered pool IDs fix both the Echo data and the tie-breaking order.
+  const cache = orders.length > 1 ? new Map<string, RankedBuild | null>() : null;
+  const keyFor = (memberIndex: number, pool: OwnedEcho[]) => JSON.stringify([memberIndex, pool.map((e) => e.id)]);
+  if (signal?.aborted) throw new AllocationAborted();
+
+  for (const member of plan.members) {
+    if (member.objective.kind !== 'rotation-dpr') continue;
+    const problem = buffOnlyProblem(member.context.character, member.objective.blocks);
+    if (problem) throw failure(member, new Error(problem));
+  }
 
   // Baselines first: one tiny exact search per member over its 5 equipped Echoes
   // (below `INLINE_POOL_MAX`, so default `runOptimization` runs them inline with no Worker spawn).
@@ -226,6 +266,8 @@ export async function runAllocation(plan: AllocationPlan, options: AllocationOpt
         signal,
         emit('baseline', index, member.characterId),
       );
+      // With exactly five candidates there is no dominance pruning to do.
+      cache?.set(keyFor(index, equipped), result.builds[0] ?? null);
       baselines.push(
         result.builds[0] === undefined
           ? { baseline: null, baselineNote: `the equipped Echoes are not a legal build (over the ${ALLOCATION_COST_BUDGET} cost budget${hasMinimums ? " or below the build's minimum stats" : ''})` }
@@ -236,30 +278,37 @@ export async function runAllocation(plan: AllocationPlan, options: AllocationOpt
     }
   }
 
-  const taken = new Set<string>();
-  const members: MemberAllocation[] = [];
-  for (const [index, member] of plan.members.entries()) {
-    if (signal?.aborted) throw new AllocationAborted();
-    const pool = selectCandidates(plan.echoes, member.characterId, { minLevel: plan.minLevel }).filter(
-      (e) => !taken.has(e.id),
-    );
-    let best: RankedBuild | null = null;
-    if (pool.length >= 5) {
-      try {
-        const result = await runStep(
-          run,
-          { ...member.context, echoes: pool },
-          requestFor(member, true),
-          signal,
-          emit('search', index, member.characterId),
-        );
-        best = result.builds[0] ?? null;
-      } catch (err) {
-        throw failure(member, err);
+  const results: AllocationResult[] = [];
+  for (const [orderIndex, order] of orders.entries()) {
+    const taken = new Set<string>();
+    const members: MemberAllocation[] = [];
+    for (const [index, memberIndex] of order.entries()) {
+      if (signal?.aborted) throw new AllocationAborted();
+      const member = plan.members[memberIndex];
+      const pool = selectCandidates(plan.echoes, member.characterId, { minLevel: plan.minLevel })
+        .filter((e) => !taken.has(e.id));
+      const report = emit('search', index, member.characterId, cache ? orderIndex + 1 : undefined);
+      if (cache) report(0, 0);
+      const key = cache ? keyFor(memberIndex, pool) : '';
+      let best = cache?.get(key);
+      if (best === undefined) {
+        best = null;
+        if (pool.length >= 5) {
+          try {
+            const result = await runStep(run, { ...member.context, echoes: pool },
+              requestFor(member, true), signal, report);
+            best = result.builds[0] ?? null;
+          } catch (err) {
+            throw failure(member, err);
+          }
+        }
+        cache?.set(key, best);
       }
+      if (best !== null) for (const id of best.echoIds) taken.add(id);
+      members.push({ characterId: member.characterId, pool: pool.length, best, ...baselines[memberIndex] });
     }
-    if (best !== null) for (const id of best.echoIds) taken.add(id);
-    members.push({ characterId: member.characterId, pool: pool.length, best, ...baselines[index] });
+    results.push({ members });
   }
-  return { members };
+  if (signal?.aborted) throw new AllocationAborted();
+  return results;
 }

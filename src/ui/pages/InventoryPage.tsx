@@ -293,7 +293,7 @@ export function InventoryPage() {
       setTransferError('The safe-fodder list changed since you opened it. Nothing was deleted — review it and try again.');
       return;
     }
-    removeEchoes(safe)
+    removeEchoes(safe, 'safe-fodder')
       .then((removed) => {
         setTransferError(null);
         setSelectedId((cur) => (cur !== null && removed.some((r) => r.id === cur) ? null : cur));
@@ -559,7 +559,7 @@ export function InventoryPage() {
             initial={toFormValues(editing)}
             submitLabel="Save"
             onSubmit={async (draft) => {
-              await replaceEcho(editing.id, draft);
+              await replaceEcho(editing.id, draft, editing);
               closeEditor(() => setEditing(null));
               pushToast('Echo saved.');
             }}

@@ -1,13 +1,15 @@
 import { CHAIN_COMBAT_PRESETS, type ChainMotionPreset } from '../data/chainPresets.ts';
 import type { CharacterSkill, MotionBonusKind, SkillKind } from '../data/schema.ts';
 import { aemeathSkillMods } from './aemeath.ts';
+import { camellyaOutroTwiningSpec } from './camellya.ts';
 import { chisaSkillMods, isChisaParameterMotion, type ChisaModInputs } from './chisa.ts';
 import { galbrenaSkillMods } from './galbrena.ts';
-import { hsinSkillMods } from './hsin.ts';
+import { hsinOutroSpec, hsinSkillMods } from './hsin.ts';
 import { jiyanOutroLanceSpec } from './jiyan.ts';
 import { lynaeSkillMods } from './lynae.ts';
 import type { NegativeStatusType } from './negativeStatus.ts';
 import { suomingSkillMods, type SuomingModInputs } from './suoming.ts';
+import { xiangliyaoOutroChainRuleSpec } from './xiangliyao.ts';
 import { xuanlingSkillMods, type XuanlingModInputs } from './xuanling.ts';
 import { zaniMotionMultiplier, type ZaniModInputs } from './zani.ts';
 
@@ -284,14 +286,18 @@ export function isCoordinatedMotion(characterId: string | undefined, motionName:
   return (COORDINATED_MOTIONS[characterId] ?? []).includes(motionName);
 }
 
-/**
- * Whether a skill is damage-free for this character. Jiyan's outro looks
- * buff-carrier-shaped (no motion values) but scores its coordinated lance
- * — everything else with no motions is a true buff carrier.
- */
-export function isBuffOnlySkill(characterId: string, skill: CharacterSkill): boolean {
-  if (skill.motionValues.length > 0) return false;
-  return jiyanOutroLanceSpec(characterId, skill, '') === null;
+// Several motion-less outros have damaging triggers defined in kit prose.
+export function outroDamageLabel(characterId: string | undefined, skill: CharacterSkill, motion = ''): string | null {
+  if (skill.motionValues.length > 0) return null;
+  if (jiyanOutroLanceSpec(characterId, skill, motion)) return 'coordinated lance';
+  if (camellyaOutroTwiningSpec(characterId, skill, motion)) return 'Twining';
+  if (xiangliyaoOutroChainRuleSpec(characterId, skill, motion)) return 'Chain Rule';
+  if (hsinOutroSpec(characterId, skill, motion)) return 'Thousand Lanterns';
+  return null;
+}
+
+export function isBuffOnlySkill(characterId: string | undefined, skill: CharacterSkill, motion = ''): boolean {
+  return skill.motionValues.length === 0 && outroDamageLabel(characterId, skill, motion) === null;
 }
 
 /**

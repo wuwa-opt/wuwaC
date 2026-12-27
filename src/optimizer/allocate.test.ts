@@ -4,6 +4,7 @@ import type { ObjectiveSpec, OwnedEcho, RosterEntry, StatKey } from '../data/sch
 import { standardMob } from '../domain/damage.ts';
 import {
   ALLOCATION_COST_BUDGET,
+  compareAllocationOrders,
   AllocationAborted,
   isAllocationAborted,
   planKey,
@@ -511,5 +512,100 @@ describe('selectCandidates (as used by the allocator)', () => {
     const e = [{ ...atkRanked[0], equippedTo: 'other' }];
     expect(selectCandidates(e, 'jiyan', { minLevel: 0 })).toHaveLength(1);
     expect(selectCandidates(e, 'jiyan', { excludeEquippedElsewhere: true })).toHaveLength(0);
+  });
+});
+
+it('rejects a buff-only member before any baseline or full search', async () => {
+  const buff = member('yangyang', 'atk');
+  const outro = buff.context.character.skills.find((s) => s.kind === 'outro')!;
+  buff.objective = {
+    kind: 'rotation-dpr', buffs: [], globalBuffIds: [], crit: 'expected',
+    blocks: [{ skillId: outro.id, motionName: '', forteLevel: 1, activeBuffIds: [] }],
+  };
+  const run = vi.fn(inlineRun);
+  const plan = { members: [member('jiyan', 'atk'), buff], echoes: atkRanked, minLevel: 0, dataStamp: 'test' };
+  await expect(runAllocation(plan, { run })).rejects.toThrow(/yangyang.*add a damaging action/i);
+  expect(run).not.toHaveBeenCalled();
+  const progress = vi.fn();
+  for (const search of [searchReference, searchExhaustive]) {
+    expect(() => search({ ...buff.context, echoes: atkRanked }, request(buff.objective), progress))
+      .toThrow(/add a damaging action/i);
+  }
+  expect(progress).not.toHaveBeenCalled();
+});
+
+describe('compareAllocationOrders', () => {
+  const members = ['jiyan', 'verina', 'yangyang'].map((id) => member(id, 'atk'));
+  const echoes = Array.from({ length: 15 }, (_, i) =>
+    mkEcho(`e${i}`, [['atk', i + 1]], { equippedTo: members[Math.floor(i / 5)].characterId }));
+  const plan: AllocationPlan = { members, echoes, minLevel: 0, dataStamp: 'test' };
+
+  it('runs each distinct member and ordered pool once, including shared baselines', async () => {
+    const seen: string[] = [];
+    const progress: AllocationProgress[] = [];
+    const results = await compareAllocationOrders(plan, {
+      run: (data, req) => {
+        seen.push(JSON.stringify([data.character.id, data.echoes.map((e) => e.id)]));
+        return inlineRun(data, req);
+      },
+      onProgress: (p) => progress.push(p),
+    });
+    expect(results.map((r) => r.members.map((m) => m.characterId))).toEqual([
+      ['jiyan', 'verina', 'yangyang'], ['jiyan', 'yangyang', 'verina'],
+      ['verina', 'jiyan', 'yangyang'], ['verina', 'yangyang', 'jiyan'],
+      ['yangyang', 'jiyan', 'verina'], ['yangyang', 'verina', 'jiyan'],
+    ]);
+    // Three baselines plus three pool sizes per member. Jiyan's last-pick
+    // pool is exactly the five equipped Echoes, so reuse that baseline too.
+    expect(seen).toHaveLength(11);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(new Set(progress.filter((p) => p.phase === 'search').map((p) => p.order))).toEqual(new Set([1, 2, 3, 4, 5, 6]));
+    for (const result of results) {
+      const ids = result.members.flatMap((m) => m.best!.echoIds);
+      expect(new Set(ids).size).toBe(15);
+      for (const m of result.members) {
+        expect(m.baseline?.echoIds).toEqual(echoes.filter((e) => e.equippedTo === m.characterId).map((e) => e.id).sort());
+      }
+    }
+  });
+
+  it('matches six independent runs for different objectives, same-size pools and missing builds', async () => {
+    const mixed = [members[0], member('verina', 'hp'), { ...members[2], minStats: { energyRegen: 1 } }];
+    const items = echoes.map((e, i) => ({ ...e, equippedTo: null, mainStat: { stat: 'hp' as const, value: 15 - i } }));
+    const input = { ...plan, members: mixed, echoes: items };
+    const run = vi.fn(inlineRun);
+    const results = await compareAllocationOrders(input, { run });
+    for (const result of results) {
+      const sorted = result.members.map((m) => mixed.find((candidate) => candidate.characterId === m.characterId)!);
+      expect(result).toEqual(await runAllocation({ ...input, members: sorted }, { run: inlineRun }));
+      expect(result.members.find((m) => m.characterId === 'yangyang')!.best).toBeNull();
+    }
+    const failedPools = run.mock.calls.filter(([data]) => data.character.id === 'yangyang').map(([data]) => data.echoes.length);
+    expect(failedPools.sort((a, b) => a - b)).toEqual([5, 10, 10, 15]);
+  });
+
+  it('cancels the active search and never starts a later order', async () => {
+    const abort = new AbortController();
+    const cancel = vi.fn();
+    let order = 0;
+    const run = vi.fn<RunFn>((data, req) => {
+      if (order < 2) return inlineRun(data, req);
+      return { promise: new Promise(() => undefined), cancel, onProgress: () => undefined };
+    });
+    const pending = compareAllocationOrders(plan, {
+      signal: abort.signal, run, onProgress: (p) => { order = p.order ?? 0; },
+    });
+    await vi.waitFor(() => expect(order).toBe(2));
+    abort.abort();
+    await expect(pending).rejects.toBeInstanceOf(AllocationAborted);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(order).toBe(2);
+  });
+
+  it('rejects repeated characters before running any search', async () => {
+    const run = vi.fn(inlineRun);
+    await expect(compareAllocationOrders({ ...plan, members: [members[0], members[0], members[2]] }, { run }))
+      .rejects.toThrow(/three different characters/);
+    expect(run).not.toHaveBeenCalled();
   });
 });

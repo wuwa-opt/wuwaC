@@ -333,15 +333,19 @@ describe('searchExhaustive', () => {
       globalBuffIds: ['team-aero'],
       crit: 'expected',
     });
+    const overlap = run({
+      kind: 'rotation-dpr', blocks: [{ ...timedBlock, activeBuffIds: ['amp', 'amp'] }],
+      buffs: [{ ...teamAero, id: 'amp', mods: [{ stat: 'amplify', value: 0.2 }], windowDurationSeconds: 10 }],
+      globalBuffIds: ['amp', 'amp'], crit: 'expected',
+    });
+    expect(overlap.score / untimed.score).toBeCloseTo(1.2, 10);
     expect(windowed.score).toBe(global.score);
     expect(windowed.score).toBeGreaterThan(untimed.score);
   });
 
   it('scores echo-skill blocks through the shared rotation path (echo bucket wins)', () => {
-    // Six cost-1 echoes, pick 5, one Lorelei-style echo block: the two
-    // Echo-Skill-DMG pieces must survive in the winner — dropping either
-    // costs far more echo damage than any fill. This pins the optimizer
-    // picking up echo-block math with no search changes.
+    // Six synthetic cost-1 fillers cannot supply Lorelei's skill. With
+    // Lorelei added, the winner must also keep both Echo-Skill-DMG pieces.
     const inv: OwnedEcho[] = [
       mkEcho('echo1', { main: ['dmgBonus:echo', 0.3], cost: 1 }),
       mkEcho('echo2', { main: ['dmgBonus:echo', 0.3], cost: 1 }),
@@ -353,19 +357,28 @@ describe('searchExhaustive', () => {
     const blocks = [
       {
         skillId: '', motionName: 'Lorelei', forteLevel: 1, activeBuffIds: [] as string[],
-        damageKind: 'echoSkill' as const, echoName: 'Lorelei',
+        damageKind: 'echoSkill' as const, echoDefId: 'lorelei', echoName: 'Lorelei',
         echoMotionValue: 4.05, echoAttribute: 'Havoc' as const,
       },
     ];
-    const result = searchExhaustive(
-      { ...data, echoes: inv },
-      {
-        costBudget: 12,
-        sonataLock: { mode: 'none' },
-        objective: { kind: 'rotation-dpr', blocks, buffs: [], globalBuffIds: [], crit: 'expected' },
-        topN: 1,
-      },
-    );
+    const request: OptimizeRequest = {
+      costBudget: 12, sonataLock: { mode: 'none' }, topN: 1,
+      objective: { kind: 'rotation-dpr', blocks, buffs: [], globalBuffIds: [], crit: 'expected' },
+    };
+    const missing = { ...data, echoes: inv };
+    expect(searchExhaustive(missing, request)).toMatchObject({ total: 0, builds: [] });
+    expect(searchReference(missing, request).builds).toEqual([]);
+    inv.push(mkEcho('source', { def: 'lorelei', cost: 4, main: ['atkPct', 0.33], sonata: 'midnight-veil' }));
+    const pool = { ...data, echoes: inv };
+    expect(searchExhaustive(pool, { ...request, sonataLock: { mode: 'five', setId: 'sierra-gale' } }).total).toBe(0);
+    const result = searchExhaustive(pool, request);
+    const reference = searchReference(pool, { ...request, prune: false });
+    expect(result.builds).toEqual(reference.builds);
+    expect(result.evaluated).toBe(reference.evaluated);
+    const shards = [0, 1, 2].map((index) => searchExhaustive(pool, request, undefined, { index, count: 3 }));
+    expect(mergeShardResults(pool, request.topN, shards).builds).toEqual(reference.builds);
+    expect(shards.reduce((sum, shard) => sum + shard.evaluated, 0)).toBe(result.total);
+    expect(result.builds[0].mainEchoId).toBe('source');
     expect(result.builds).toHaveLength(1);
     expect(result.builds[0].echoIds).toContain('echo1');
     expect(result.builds[0].echoIds).toContain('echo2');

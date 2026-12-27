@@ -113,9 +113,9 @@ function seedDenia(deniaBuild: Partial<Build> = {}): Team {
 describe('TeamAllocation', () => {
   it('says plainly that the result is greedy, and where the enemy comes from', () => {
     renderAllocation();
-    expect(screen.getByText(/greedy, not optimal for the whole team/i)).toBeInTheDocument();
-    expect(screen.getByText(/different order can give a better total/i)).toBeInTheDocument();
-    expect(screen.getByText(/nothing is saved or changed until you save builds or mark them as equipped/i)).toBeInTheDocument();
+    expect(screen.getByText(/greedy allocation cannot guarantee a joint optimum/i)).toBeInTheDocument();
+    expect(screen.getByText(/comparing all six orders still uses this rule/i)).toBeInTheDocument();
+    expect(screen.getByText(/previewing an order leaves your builds and equipment unchanged/i)).toBeInTheDocument();
     expect(
       screen.getByText(/Builds saved with an enemy use it\. The rest use the Calculator's current settings \(mob, Lv 90, 10% base RES\).*reset to the defaults/i),
     ).toBeInTheDocument();
@@ -171,7 +171,7 @@ describe('TeamAllocation', () => {
     // Only jiyan has five equipped Echoes, so only they get a comparison.
     expect(rows[0]).toHaveTextContent(/% vs your equipped Echoes, best slot-1 order/);
     expect(rows[1]).toHaveTextContent('No comparison: 0 of 5 Echoes equipped.');
-    expect(within(preview).getByText(/Greedy result: members earlier in the order took first pick/)).toBeInTheDocument();
+    expect(within(preview).getByText(/Members earlier in this order took first pick/)).toBeInTheDocument();
     expect(await db.builds.count()).toBe(0); // preview writes nothing
   });
 
@@ -622,5 +622,83 @@ describe('TeamAllocation', () => {
       expect(screen.queryByText(/your inputs changed since this preview/i)).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Mark as equipped' })).toBeDisabled(); // nothing left to record
     });
+  });
+});
+
+describe('Compare priority orders', () => {
+  const button = (name: string) => screen.getByRole('button', { name });
+  const alternate = () => screen.getByRole('radio', { name: 'Verina → Jiyan → Yangyang' });
+
+  it('keeps columns by character, inspects and saves the selected order without another search or priority write', async () => {
+    const user = userEvent.setup();
+    const { run, calls } = recordingRun();
+    const onSaved = vi.fn();
+    renderAllocation({ run, onSaved });
+    await user.click(button('Compare all 6 orders'));
+    const radios = await screen.findAllByRole('radio');
+    expect(radios).toHaveLength(6);
+    expect(radios[0]).toBeChecked();
+    const count = calls.length;
+    await user.click(alternate());
+    expect(alternate().closest('label')?.textContent).toMatch(/Jiyan · ATK[\d,.]+Verina · ATK[\d,.]+Yangyang · ATK/);
+    const preview = screen.getByRole('region', { name: 'Allocation preview' });
+    expect(within(preview).getAllByRole('listitem')[0]).toHaveTextContent('Priority 1 · Verina');
+    expect(calls).toHaveLength(count);
+    await user.click(button('Save as 3 builds'));
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBeDisabled();
+    const rows = onSaved.mock.calls[0][0] as Build[];
+    expect(rows.map((r) => r.characterId)).toEqual(['verina', 'jiyan', 'yangyang']);
+    expect([...rows[0].echoIds].sort()).toEqual(['x11', 'x12', 'x13', 'x14', 'x15']);
+    await user.click(radios[0]);
+    expect(button('Save as 3 builds')).toBeEnabled();
+    await user.click(alternate());
+    expect(button('Saved')).toBeDisabled();
+    await act(async () => { await useLibraryStore.getState().removeBuilds(rows.map((r) => r.id)); });
+    expect(button('Save as 3 builds')).toBeEnabled();
+    expect(await db.teams.get(team.id)).toEqual(team);
+  });
+
+  it('resets confirmation on selection and supports equip and undo for the chosen order', async () => {
+    const user = userEvent.setup();
+    await db.ownedEchoes.bulkAdd(inventory());
+    const onMarked = vi.fn();
+    renderAllocation({ onMarked });
+    await user.click(button('Compare all 6 orders'));
+    await screen.findAllByRole('radio');
+    await user.click(button('Mark as equipped'));
+    await user.click(alternate());
+    expect(screen.queryByRole('button', { name: 'Mark 15 Echoes' })).toBeNull();
+    await user.click(button('Mark as equipped'));
+    await user.click(button('Mark 15 Echoes'));
+    await waitFor(() => expect(onMarked).toHaveBeenCalledOnce());
+    expect((await db.ownedEchoes.get('x15'))?.equippedTo).toBe('verina');
+    expect(alternate()).toBeDisabled();
+    const { previous, applied } = onMarked.mock.calls[0][0] as MarkedEquipped;
+    await act(async () => { await useInventoryStore.getState().restoreEquipped(previous, applied); });
+    expect((await db.ownedEchoes.get('x15'))?.equippedTo).toBeNull();
+    expect(alternate()).toBeEnabled();
+    expect(await db.teams.get(team.id)).toEqual(team);
+  });
+
+  it('shows missing builds in each incomplete order', async () => {
+    useInventoryStore.setState({ echoes: inventory().slice(0, 10) });
+    renderAllocation();
+    await userEvent.click(button('Compare all 6 orders'));
+    expect(await screen.findAllByText('Incomplete · 2 of 3')).toHaveLength(6);
+    expect(screen.getAllByText('No build')).toHaveLength(6);
+    expect(button('Save as 2 builds')).toBeEnabled();
+  });
+
+  it.each(['cancel', 'inventory change'])('stops an active comparison on %s', async (reason) => {
+    useInventoryStore.setState({ echoes: inventory().map((e) => ({ ...e, equippedTo: null })) });
+    const cancel = vi.fn();
+    renderAllocation({ run: () => ({ promise: new Promise(() => undefined), cancel, onProgress: (cb) => cb(1, 4) }) });
+    await userEvent.click(button('Compare all 6 orders'));
+    expect(await screen.findByText('Order 1 of 6 · Searching: Jiyan (1 of 3) — 25%')).toBeInTheDocument();
+    if (reason === 'cancel') await userEvent.click(button('Cancel'));
+    else act(() => useInventoryStore.setState({ echoes: inventory() }));
+    await waitFor(() => expect(button('Compare all 6 orders')).toBeEnabled());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 });

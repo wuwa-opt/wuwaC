@@ -1,3 +1,4 @@
+import { updateReminder } from '../state/backupReminder.ts';
 import { createBackup, type Backup } from '../state/backup.ts';
 
 /**
@@ -20,9 +21,12 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   anchor.href = url;
   anchor.download = fileName;
   document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  revokeObjectUrlLater(url);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    revokeObjectUrlLater(url);
+  }
 }
 
 /** Create a whole-database backup and save it as `wuwa-optimizer-backup-<date>.json`. */
@@ -32,5 +36,6 @@ export async function downloadBackup(): Promise<Backup> {
     new Blob([JSON.stringify(backup)], { type: 'application/json' }),
     `wuwa-optimizer-backup-${backup.exportedAt.slice(0, 10)}.json`,
   );
+  updateReminder({ exported: Date.now(), snoozed: undefined });
   return backup;
 }

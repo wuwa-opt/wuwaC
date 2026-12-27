@@ -38,14 +38,16 @@ export interface ScanDeps {
   /** Walk a screen recording, emitting one frame per settled panel (absent = no video support). */
   scanVideo?: (video: File, options: VideoScanOptions) => Promise<VideoScanResult>;
   /** Second frames of a recording for flagged panels (absent = none). */
-  openGrabber?: (video: File) => Promise<FrameGrabber>;
+  openGrabber?: (video: File, signal: AbortSignal) => Promise<FrameGrabber>;
 }
+
+const SCAN_SLOTS = 2;
 
 const browserDeps: ScanDeps = {
   validate: screenshotProblem,
   createReader: async () => {
     const { createScanEngine } = await import('../scanner/engine.ts');
-    const engine = await createScanEngine(2);
+    const engine = await createScanEngine(SCAN_SLOTS);
     return engine.read;
   },
   thumbnail: async (image) => {
@@ -56,9 +58,9 @@ const browserDeps: ScanDeps = {
     const { scanVideo } = await import('../scanner/videoFrames.ts');
     return scanVideo(video, options);
   },
-  openGrabber: async (video) => {
+  openGrabber: async (video, signal) => {
     const { openFrameGrabber } = await import('../scanner/videoFrames.ts');
-    return openFrameGrabber(video);
+    return openFrameGrabber(video, signal);
   },
 };
 
@@ -162,23 +164,24 @@ export const useScanStore = create<ScanState>()((set, get) => {
     return reader;
   };
 
-  /** Latest image whose preview an item should show (a re-read can replace the first). */
-  const thumbFor = new Map<string, Blob>();
-  const setThumb = (id: string, image: Blob): void => {
-    thumbFor.set(id, image);
-    void deps
-      .thumbnail(image)
-      .then((thumbUrl) => {
-        if (thumbUrl === null) return;
-        const item = get().items.find((it) => it.id === id);
-        if (item === undefined || thumbFor.get(id) !== image) {
-          URL.revokeObjectURL(thumbUrl);
-          return;
-        }
-        if (item.thumbUrl !== null) URL.revokeObjectURL(item.thumbUrl);
-        patchItem(id, { thumbUrl });
-      })
-      .catch(() => undefined);
+  const present = (id: string): boolean => get().items.some((it) => it.id === id);
+
+  // Previews and OCR share a job slot and decode sequentially. Only the
+  // small object URL survives the job, including when an alt replaces it.
+  const setThumb = async (id: string, image: Blob): Promise<void> => {
+    try {
+      const thumbUrl = await deps.thumbnail(image);
+      if (thumbUrl === null) return;
+      const item = get().items.find((it) => it.id === id);
+      if (!item) {
+        URL.revokeObjectURL(thumbUrl);
+        return;
+      }
+      if (item.thumbUrl !== null) URL.revokeObjectURL(item.thumbUrl);
+      patchItem(id, { thumbUrl });
+    } catch {
+      // A failed preview must not prevent OCR.
+    }
   };
 
   /**
@@ -208,24 +211,28 @@ export const useScanStore = create<ScanState>()((set, get) => {
       patchItem(id, { status: 'failed', error: err instanceof Error ? err.message : 'Could not check this image.' });
       return 'first';
     }
-    setThumb(id, image);
+    if (!present(id)) return 'first';
+    await setThumb(id, image);
+    if (!present(id)) return 'first';
     try {
       const read = await ensureReader();
+      if (!present(id)) return 'first';
       const snapshot = useSnapshotStore.getState().snapshot;
       const parseFn = (words: Parameters<typeof parsePanel>[0], extras?: Parameters<typeof parsePanel>[3]) => parsePanel(words, batch, snapshot, extras);
       let parse: PanelParse = (await read(image, parseFn)).parse;
       let outcome: 'first' | 'second' | 'kept' = 'first';
       // Sonata flags come from the filter tag, not the panel: another frame cannot help them.
-      if (second !== undefined && parse.flags.some((f) => f.field !== 'sonata') && !isPanelless(parse)) {
+      if (present(id) && second !== undefined && parse.flags.some((f) => f.field !== 'sonata') && !isPanelless(parse)) {
         outcome = 'kept';
         try {
           const later = await second();
+          if (!present(id)) return 'first';
           const reread = (await read(later, parseFn)).parse;
           const otherEcho = parse.echo.echoDefId !== null && reread.echo.echoDefId !== null && reread.echo.echoDefId !== parse.echo.echoDefId;
           if (!otherEcho && parseCost(reread) < parseCost(parse)) {
             parse = reread;
             outcome = 'second';
-            setThumb(id, later);
+            if (present(id)) await setThumb(id, later);
           }
         } catch {
           // No second frame: the first read stands, flags and all.
@@ -238,6 +245,37 @@ export const useScanStore = create<ScanState>()((set, get) => {
       return 'first';
     }
   };
+
+  // One FIFO for all overlapping selections and recordings. Removing a queued
+  // row drops its file immediately and settles its caller without waiting for OCR.
+  type Outcome = Awaited<ReturnType<typeof readOne>>;
+  const pending = new Map<string, { start: () => void; skip: () => void }>();
+  let active = 0;
+  const pump = (): void => {
+    while (active < SCAN_SLOTS && pending.size) {
+      const [id, job] = pending.entries().next().value!;
+      pending.delete(id);
+      if (!present(id)) {
+        job.skip();
+        continue;
+      }
+      active++;
+      job.start();
+    }
+  };
+  const enqueue = (...args: Parameters<typeof readOne>): Promise<Outcome> =>
+    new Promise((resolve, reject) => {
+      pending.set(args[0], {
+        skip: () => resolve('first'),
+        start: () => {
+          void readOne(...args).then(resolve, reject).finally(() => {
+            active--;
+            pump();
+          });
+        },
+      });
+      pump();
+    });
 
   const newItem = (fileName: string, batch: ScanBatch): ScanItem => ({
     id: `scan-${++nextId}`,
@@ -266,7 +304,7 @@ export const useScanStore = create<ScanState>()((set, get) => {
       const batch = currentBatch();
       const added = images.map((image) => newItem(image.name, batch));
       set((s) => ({ items: [...s.items, ...added] }));
-      await Promise.all(added.map((item, i) => readOne(item.id, images[i], item.batch)));
+      await Promise.all(added.map((item, i) => enqueue(item.id, images[i], item.batch)));
     },
 
     addVideo: async (file) => {
@@ -277,34 +315,48 @@ export const useScanStore = create<ScanState>()((set, get) => {
       const abort = new AbortController();
       videoAbort = abort;
       const ids: string[] = [];
-      const reads: Promise<'first' | 'second' | 'kept'>[] = [];
-      const grabber = deps.openGrabber === undefined ? null : await deps.openGrabber(file).catch(() => null);
+      const reads: Promise<Outcome>[] = [];
+      let grabber: FrameGrabber | null = null;
       let cancelled = false;
       let error: string | null = null;
       set({ video: { fileName: file.name, t: 0, duration: 0, found: 0 }, lastVideo: null });
       try {
+        try {
+          if (deps.openGrabber) grabber = await deps.openGrabber(file, abort.signal);
+        } catch {
+          // Alternate frames are optional.
+        }
+        abort.signal.throwIfAborted();
+        const source = grabber;
         await walk(file, {
           signal: abort.signal,
           onProgress: (t, duration) => set((s) => (s.video === null ? {} : { video: { ...s.video, t, duration } })),
           onFrame: (frame, segment) => {
+            if (abort.signal.aborted) return;
             const item = newItem(frame.name, batch);
             ids.push(item.id);
             set((s) => ({ items: [...s.items, item], video: s.video === null ? null : { ...s.video, found: s.video.found + 1 } }));
             const alt = segment.alt;
-            reads.push(readOne(item.id, frame, batch, grabber === null || alt === null ? undefined : () => grabber.grab(alt)));
+            const job = enqueue(item.id, frame, batch, source === null || alt === null ? undefined : () => source.grab(alt));
+            reads.push(job);
+            return job.then(() => undefined);
           },
         });
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') cancelled = true;
         else error = err instanceof Error ? err.message : 'Could not scan that recording.';
+      }
+      let outcomes: Outcome[];
+      try {
+        outcomes = await Promise.all(reads);
       } finally {
         videoAbort = null;
+        grabber?.close();
       }
-      const outcomes = await Promise.all(reads);
-      grabber?.close();
       const reread = outcomes.filter((o) => o !== 'first').length;
       const improved = outcomes.filter((o) => o === 'second').length;
-      const panelless = get().items.filter((it) => ids.includes(it.id) && it.parse !== undefined && isPanelless(it.parse));
+      const captured = new Set(ids);
+      const panelless = get().items.filter((it) => captured.has(it.id) && it.parse !== undefined && isPanelless(it.parse));
       get().clear(panelless.map((it) => it.id));
       set({
         video: null,
@@ -336,7 +388,11 @@ export const useScanStore = create<ScanState>()((set, get) => {
     clear: (ids) => {
       const drop = ids === undefined ? get().items : get().items.filter((it) => ids.includes(it.id));
       release(drop);
-      for (const it of drop) thumbFor.delete(it.id);
+      if (ids === undefined) videoAbort?.abort();
+      for (const it of drop) {
+        pending.get(it.id)?.skip();
+        pending.delete(it.id);
+      }
       const dropIds = new Set(drop.map((it) => it.id));
       set((s) => ({ items: s.items.filter((it) => !dropIds.has(it.id)) }));
     },

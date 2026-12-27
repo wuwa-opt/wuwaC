@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { cloneElement } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,11 +67,11 @@ function fakeHandle() {
   return { handle, resolve: (r: SearchResult) => resolve(r), progress: (e: number, t: number) => progress?.(e, t) };
 }
 
-function renderOptimizer(
+function optimizerElement(
   context: RosterEntry = roster,
   over: { enemySettings?: EnemySettings; resonanceMode?: ResonanceMode; echoes?: OwnedEcho[] } = {},
 ) {
-  return render(
+  return (
     <RotationOptimizer
       character={jiyan}
       weapon={verdant}
@@ -87,8 +88,12 @@ function renderOptimizer(
       currentDpr={null}
       rotationTime={10}
       onApply={() => {}}
-    />,
+    />
   );
+}
+
+function renderOptimizer(...args: Parameters<typeof optimizerElement>) {
+  return render(optimizerElement(...args));
 }
 
 const run = vi.mocked(runOptimization);
@@ -396,7 +401,7 @@ describe('RotationOptimizer minimum stats', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("saves the run's minimums on the build, not later edits to the boxes", async () => {
+  it("saves the run's minimums on the build", async () => {
     await db.builds.clear();
     useLibraryStore.setState({ builds: [], loaded: true });
     const user = userEvent.setup();
@@ -410,8 +415,6 @@ describe('RotationOptimizer minimum stats', () => {
       fake.resolve(resolved);
       await fake.handle.promise;
     });
-    await user.clear(screen.getByLabelText(/minimum energy regen/i));
-    await user.type(screen.getByLabelText(/minimum energy regen/i), '99');
     await user.click(screen.getByRole('button', { name: /^save$/i }));
     await user.type(screen.getByRole('textbox', { name: /build name/i }), 'ER run');
     await user.click(screen.getByRole('button', { name: /confirm save/i }));
@@ -460,7 +463,7 @@ describe('RotationOptimizer cost budget', () => {
       fake.resolve({ builds: [], evaluated: 0, scored: 0, total: 0, prunedEchoes: [] });
       await fake.handle.promise;
     });
-    expect(screen.getByText(/No valid builds — try loosening the minimum stats, the Sonata lock or the Echo filters\./)).toBeInTheDocument();
+    expect(screen.getByText(/No valid builds met all search conditions/i)).toBeInTheDocument();
     expect(screen.queryByText(/loosen the budget/i)).not.toBeInTheDocument();
   });
 });
@@ -473,6 +476,64 @@ describe('RotationOptimizer cancel', () => {
     total: 5000,
     prunedEchoes: [],
   };
+
+  it('blocks known buff carriers without requiring a loaded comparison', () => {
+    const character = snapshot.characters.find((c) => c.id === 'yinlin')!;
+    const skill = character.skills.find((s) => s.kind === 'outro')!;
+    const blocks = [{ skillId: skill.id, motionName: '', forteLevel: 1, activeBuffIds: [] }];
+    render(cloneElement(optimizerElement(), { character, blocks }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/add a damaging action/i);
+    expect(screen.getByRole('button', { name: /find best builds/i })).toBeDisabled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('cancels on a minimum edit and ignores late callbacks', async () => {
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    renderOptimizer();
+    fireEvent.click(screen.getByRole('button', { name: /find best builds/i }));
+    act(() => useCalculatorStore.getState().setMinStatTexts({ energyRegen: '20' }));
+    expect(fake.handle.cancel).toHaveBeenCalledOnce();
+    await act(async () => {
+      fake.progress(3, 10);
+      fake.resolve(result);
+      await fake.handle.promise;
+    });
+    expect(screen.getByText(/inputs changed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/rank #1/i)).toBeNull();
+  });
+
+  it.each([
+    { enemySettings: { kind: 'boss', level: 100, baseRES: 0.2 } },
+    { resonanceMode: 'tuneStrain' }, { roster: { ...roster, weaponRank: 3 } },
+    { blocks: [] }, { globalBuffIds: ['a'] }, { rotationTime: 20 },
+    { echoes: echoes.slice(1) }, { dataStamp: 'new snapshot' },
+  ])('discards stale comparisons and open save forms on %j', async (change) => {
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    const view = renderOptimizer();
+    fireEvent.click(screen.getByRole('button', { name: /find best builds/i }));
+    await act(async () => { fake.resolve(result); await fake.handle.promise; });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    view.rerender(cloneElement(optimizerElement(), { currentDpr: 50, ...change }));
+    expect(screen.getByText(/inputs changed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/vs current|apply to loadout|confirm save/i)).toBeNull();
+  });
+
+  it('keeps results usable across loadout changes until filters change', async () => {
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    const view = renderOptimizer();
+    fireEvent.click(screen.getByRole('button', { name: /find best builds/i }));
+    await act(async () => { fake.resolve(result); await fake.handle.promise; });
+    const onApply = vi.fn();
+    view.rerender(cloneElement(optimizerElement(), { currentDpr: 500, onApply }));
+    expect(screen.getByText(/100.0% vs current/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Apply to loadout'));
+    expect(onApply).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByLabelText('Top N'), { target: { value: '3' } });
+    expect(screen.queryByText('Apply to loadout')).toBeNull();
+  });
 
   it('offers Cancel only while running; it stops the worker and returns to idle with no error', async () => {
     const user = userEvent.setup();
@@ -588,13 +649,13 @@ describe('RotationOptimizer save', () => {
     expect(rows[0].echoIds).toEqual(['e', 'a', 'b', 'f', 'g']);
   });
 
-  it('saves the enemy and Resonance Mode the run used, not later Calculator edits', async () => {
+  it('saves the enemy and Resonance Mode the run used', async () => {
     await db.builds.clear();
     useLibraryStore.setState({ builds: [], loaded: true });
     const user = userEvent.setup();
     const fake = fakeHandle();
     run.mockReturnValue(fake.handle);
-    const view = renderOptimizer(roster, { enemySettings: { kind: 'boss', level: 100, baseRES: 0.2 }, resonanceMode: 'tuneStrain' });
+    renderOptimizer(roster, { enemySettings: { kind: 'boss', level: 100, baseRES: 0.2 }, resonanceMode: 'tuneStrain' });
     await user.click(screen.getByRole('button', { name: /find best builds/i }));
     expect((run.mock.calls[0][0] as SearchData).resonanceMode).toBe('tuneStrain');
     await act(async () => {
@@ -607,26 +668,6 @@ describe('RotationOptimizer save', () => {
       });
       await fake.handle.promise;
     });
-    // The user moves the Calculator's enemy after the run; the build keeps the run's.
-    view.rerender(
-      <RotationOptimizer
-        character={jiyan}
-        weapon={verdant}
-        roster={roster}
-        echoes={echoes}
-        sonataSets={snapshot.sonataSets}
-        enemy={standardMob(90)}
-        enemySettings={{ kind: 'mob', level: 50, baseRES: 0 }}
-        resonanceMode="tuneStrain"
-        blocks={[{ skillId: liberation.id, motionName: liberation.motionValues[0].name, forteLevel: 10, activeBuffIds: [] }]}
-        buffs={[]}
-        globalBuffIds={[]}
-        crit="expected"
-        currentDpr={null}
-        rotationTime={10}
-        onApply={() => {}}
-      />,
-    );
     await user.click(screen.getByRole('button', { name: /^save$/i }));
     await user.type(screen.getByRole('textbox', { name: /build name/i }), 'Boss run');
     await user.click(screen.getByRole('button', { name: /confirm save/i }));
@@ -662,4 +703,136 @@ describe('RotationOptimizer save', () => {
     expect(row.enemy).toEqual({ kind: 'mob', level: 90, baseRES: 0.1 });
     expect(row).not.toHaveProperty('resonanceMode');
   });
+});
+
+describe('RotationOptimizer pins', () => {
+  const currentEchoIds = ['e', 'c', 'g', 'b', 'a'];
+  const result: SearchResult = {
+    builds: [{ echoIds: ['a', 'b', 'e', 'f', 'g'], mainEchoId: 'e', score: 1000,
+      sheet: emptySheet(), warnings: [], appliedAssumptions: [] }],
+    evaluated: 1, scored: 1, total: 1, prunedEchoes: [],
+  };
+  function openPins() {
+    fireEvent.click(screen.getByRole('button', { name: /echo pins and exclusions/i }));
+  }
+  function pick(id: string, button: string) {
+    fireEvent.change(screen.getByLabelText('Choose an owned Echo'), { target: { value: id } });
+    fireEvent.click(screen.getByRole('button', { name: button }));
+  }
+  function start() {
+    fireEvent.click(screen.getByRole('button', { name: /find best builds/i }));
+  }
+
+  it('sends transient constraints and uses identical slot order for comparison, Apply and Save', async () => {
+    await db.builds.clear();
+    useLibraryStore.setState({ builds: [], loaded: true });
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    const onApply = vi.fn();
+    render(cloneElement(optimizerElement(), {
+      currentEchoIds, onApply, renderComparison: (ids: string[]) => <p>Compare {ids.join('/')}</p>,
+    }));
+    openPins();
+    fireEvent.click(screen.getByLabelText('Keep current main Echo'));
+    fireEvent.click(screen.getByLabelText('Pin slot 3'));
+    fireEvent.change(screen.getByLabelText('Maximum Echo changes'), { target: { value: '1' } });
+    pick('f', 'Require in any slot');
+    pick('c', 'Exclude Echo');
+    start();
+    expect(searchedIds()).not.toContain('c');
+    expect(run.mock.calls[0][1].echoConstraints).toEqual({
+      requiredIds: ['f'], excludedIds: ['c'], pinnedSlots: ['e', null, 'g', null, null],
+      changeLimit: { currentIds: [...currentEchoIds].sort(), maxChanges: 1 },
+    });
+    await act(async () => { fake.resolve(result); await fake.handle.promise; });
+    const ordered = ['e', 'f', 'g', 'b', 'a'];
+    expect(screen.getByText(`Compare ${ordered.join('/')}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Apply to loadout'));
+    expect(onApply).toHaveBeenCalledWith(ordered);
+    fireEvent.click(screen.getByText('Save'));
+    fireEvent.change(screen.getByLabelText('Build name'), { target: { value: 'Pinned' } });
+    fireEvent.click(screen.getByText('Confirm save'));
+    await waitFor(() => expect(screen.queryByText('Confirm save')).toBeNull());
+    const [saved] = await db.builds.toArray();
+    expect(saved.echoIds).toEqual(ordered);
+    expect(JSON.stringify(saved)).not.toContain('echoConstraints');
+  });
+
+  it('invalidates a pending run when a pinned position changes and a finished result when an exclusion changes', async () => {
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    const view = render(cloneElement(optimizerElement(), { currentEchoIds }));
+    openPins();
+    fireEvent.click(screen.getByLabelText('Keep current main Echo'));
+    start();
+    view.rerender(cloneElement(optimizerElement(), { currentEchoIds: ['a', 'c', 'g', 'b', 'e'] }));
+    expect(fake.handle.cancel).toHaveBeenCalledOnce();
+    expect(screen.getByText(/inputs changed/i)).toBeInTheDocument();
+    const next = fakeHandle();
+    run.mockReturnValue(next.handle);
+    start();
+    await act(async () => { next.resolve({ ...result, builds: [{ ...result.builds[0], mainEchoId: 'a' }] }); await next.handle.promise; });
+    expect(screen.getByText('Apply to loadout')).toBeEnabled();
+    pick('g', 'Exclude Echo');
+    expect(screen.queryByText('Apply to loadout')).toBeNull();
+    expect(screen.queryByText('Save')).toBeNull();
+  });
+
+  it('explains unavailable, excluded and empty pins and lets the player reset', () => {
+    const view = render(cloneElement(optimizerElement(), { currentEchoIds }));
+    openPins();
+    fireEvent.click(screen.getByLabelText('Pin slot 2'));
+    fireEvent.click(screen.getByLabelText(/skip echoes equipped/i));
+    expect(screen.getByText(/required Echo is unavailable/i)).toBeInTheDocument();
+    pick('c', 'Exclude Echo');
+    expect(screen.getByText(/required Echo is excluded/i)).toBeInTheDocument();
+    view.rerender(cloneElement(optimizerElement(), { currentEchoIds: ['e', null, 'g', 'b', 'a'] }));
+    expect(screen.getByText(/pinned slot is empty/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Maximum Echo changes')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /find best builds/i })).toBeDisabled();
+    fireEvent.click(screen.getByText(/reset pins/i));
+    expect(screen.getByRole('button', { name: /find best builds/i })).toBeEnabled();
+  });
+
+  it('warns when duplicate copies cannot supply a five-piece Sonata lock', () => {
+    renderOptimizer(roster, { echoes: echoes.map((e) => ({ ...e, echoDefId: 'same' })) });
+    fireEvent.change(screen.getByLabelText('Sonata lock'), { target: { value: 'five' } });
+    fireEvent.change(screen.getByLabelText('Locked set'), { target: { value: 'sierra-gale' } });
+    expect(screen.getByText(/5 distinct Echo definitions.*1 remains/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /find best builds/i })).toBeDisabled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a proven unreachable minimum from a suggestion', async () => {
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    useCalculatorStore.getState().setMinStatTexts({ energyRegen: '200' });
+    renderOptimizer();
+    start();
+    await act(async () => {
+      fake.resolve({ ...result, builds: [], unreachableMinimums: { energyRegen: 2 } });
+      await fake.handle.promise;
+    });
+    expect(screen.getByText(/no layout.*Energy Regen ≥ 200%/i)).toBeInTheDocument();
+  });
+
+  it('names the requested minimum when no build qualifies without guessing an attainable maximum', async () => {
+    const fake = fakeHandle();
+    run.mockReturnValue(fake.handle);
+    useCalculatorStore.getState().setMinStatTexts({ critRate: '77' });
+    renderOptimizer();
+    start();
+    await act(async () => { fake.resolve({ ...result, builds: [] }); await fake.handle.promise; });
+    expect(screen.getByText(/lower.*Crit Rate ≥ 77%/i)).toBeInTheDocument();
+  });
+});
+
+it('narrows a large owned Echo picker by name and stat without changing search candidates', () => {
+  const inventory = Array.from({ length: 25 }, (_, i) => echo(`Copy ${i}`, 25, null));
+  renderOptimizer(roster, { echoes: inventory });
+  fireEvent.click(screen.getByRole('button', { name: /echo pins and exclusions/i }));
+  fireEvent.change(screen.getByLabelText(/filter by name, sonata or main stat/i), { target: { value: 'copy 24 ATK' } });
+  const picker = screen.getByLabelText('Choose an owned Echo') as HTMLSelectElement;
+  expect([...picker.options].map((option) => option.value)).toEqual(['', 'Copy 24']);
+  expect(screen.getByText(/searching 25 of 25 echoes/i)).toBeInTheDocument();
 });

@@ -1,3 +1,4 @@
+import { buffOnlyProblem } from '../domain/rotation.ts';
 import type {
   CharacterData,
   OwnedEcho,
@@ -12,6 +13,7 @@ import type { ObjectiveSpec } from '../domain/objectives.ts';
 import type { ComputeStatsResult, StatSheet } from '../domain/stats.ts';
 import { computeStats, hasMainEchoBonus } from '../domain/stats.ts';
 import { prepareObjective } from '../domain/objectives.ts';
+import { compileConstraints, constraintProblem, type CompiledConstraints, type EchoConstraints } from './echoConstraints.ts';
 import { pruneDominated, pruneInputs } from './prune.ts';
 
 /**
@@ -39,6 +41,7 @@ export interface KitStateRequest {
 }
 
 export interface OptimizeRequest {
+  echoConstraints?: EchoConstraints;
   costBudget: 10 | 12;
   sonataLock: SonataLock;
   objective: ObjectiveSpec;
@@ -75,11 +78,13 @@ export interface RankedBuild {
   warnings: string[];
   /** Transcribed assumptions applied to the sheet (from computeStats). */
   appliedAssumptions: string[];
-  /** Winning slot-1 echo id when a main-slot bonus improved the score. */
+  /** Winning slot-1 Echo id for a required skill or a score-improving main bonus. */
   mainEchoId?: string;
 }
 
 export interface SearchResult {
+  /** Requested thresholds proven out of reach by every legal cost pattern. */
+  unreachableMinimums?: Partial<Record<StatKey, number>>;
   builds: RankedBuild[];
   /**
    * Combos covered: every cost-legal combo of the searched pool (pruned,
@@ -148,6 +153,8 @@ export function selectCandidates(
  * validation, the pruned candidate list, and per-combo exact scoring.
  */
 interface Prepared {
+  constraints?: CompiledConstraints;
+  requiredDef?: string;
   kept: OwnedEcho[];
   pruned: string[];
   minEntries: [StatKey, number][];
@@ -176,10 +183,14 @@ function prepare(data: SearchData, request: OptimizeRequest): Prepared {
     throw new Error(`cost budget must be 10 or 12, got ${request.costBudget}`);
   }
   const { character, weapon, roster, enemy } = data;
+  if (request.objective.kind === 'rotation-dpr') {
+    const problem = buffOnlyProblem(character, request.objective.blocks);
+    if (problem) throw new Error(problem);
+  }
   const minEntries = Object.entries(request.minStats ?? {}) as [StatKey, number][];
   const extraKeys: StatKey[] = minEntries.map(([stat]) => stat);
   if ((request.kitState?.tuneStrainStacks ?? 0) > 0) extraKeys.push('tuneBreakBoost');
-  const { skill, relevantStats, isMainCarrier, polarityOf } = pruneInputs(
+  const { requiredDef, skill, relevantStats, isMainCarrier, polarityOf } = pruneInputs(
     character,
     request.objective,
     extraKeys,
@@ -190,14 +201,22 @@ function prepare(data: SearchData, request: OptimizeRequest): Prepared {
   const activePolarities = new Int8Array(activeKeys.length);
   for (let i = 0; i < activeKeys.length; i += 1) activePolarities[i] = polarityOf(activeKeys[i]);
 
-  const { kept, pruned } = request.prune ?? true
-    ? pruneDominated(data.echoes, relevantStats, {
+  const lock = request.sonataLock;
+  const constraints = request.echoConstraints && compileConstraints(request.echoConstraints);
+  const pool = constraints?.excluded.size ? data.echoes.filter((e) => !constraints.excluded.has(e.id)) : data.echoes;
+  const impossible = request.echoConstraints
+    ? constraintProblem(data.echoes, request.echoConstraints, lock, request.costBudget, requiredDef) !== undefined
+    : requiredDef !== undefined && !pool.some((e) =>
+        e.echoDefId === requiredDef && (lock.mode !== 'five' || e.sonataId === lock.setId));
+  const { kept, pruned } = impossible ? { kept: [], pruned: [] } : request.prune ?? true
+    ? pruneDominated(pool, relevantStats, {
+        protectedIds: constraints?.protectedIds,
         costBudget: request.costBudget,
         topN: request.topN,
         isMainCarrier,
         polarityOf,
       })
-    : { kept: data.echoes, pruned: [] as string[] };
+    : { kept: pool, pruned: [] as string[] };
 
   const stats = (echoes: OwnedEcho[], mainEcho?: OwnedEcho): ComputeStatsResult =>
     computeStats({ character, weapon, roster, echoes, sonataSets: data.sonataSets, mainEcho });
@@ -230,14 +249,16 @@ function prepare(data: SearchData, request: OptimizeRequest): Prepared {
     const baselineResult = stats(combo);
     let best: { result: ComputeStatsResult; score: number } | null = null;
     let mainEchoId: string | undefined;
-    if (meetsMinimums(baselineResult.sheet)) {
+    if (!requiredDef && !constraints?.main && meetsMinimums(baselineResult.sheet)) {
       best = { result: baselineResult, score: score(baselineResult.sheet) };
     }
     const seenDefs = new Set<string>();
     for (const candidate of combo) {
+      if (constraints && !constraints.canLead(candidate)) continue;
       if (seenDefs.has(candidate.echoDefId)) continue;
       seenDefs.add(candidate.echoDefId);
-      if (!hasMainEchoBonus(character.id, candidate.echoDefId)) continue;
+      if (requiredDef && candidate.echoDefId !== requiredDef) continue;
+      if (!requiredDef && !constraints?.main && !hasMainEchoBonus(character.id, candidate.echoDefId)) continue;
       const result = stats(combo, candidate);
       if (!meetsMinimums(result.sheet)) continue;
       const rescored = score(result.sheet);
@@ -260,7 +281,7 @@ function prepare(data: SearchData, request: OptimizeRequest): Prepared {
     };
   };
 
-  return { kept, pruned, minEntries, activeKeys, activePolarities, fixedSheet: bases.sheet, score, scoreCombo, stats };
+  return { constraints, requiredDef, kept, pruned, minEntries, activeKeys, activePolarities, fixedSheet: bases.sheet, score, scoreCombo, stats };
 }
 
 /**
@@ -287,6 +308,7 @@ export function searchReference(
     onProgress?.({ evaluated: visited, total });
     if (combo.reduce((sum, e) => sum + e.cost, 0) > request.costBudget) return;
     if (!satisfiesLock(combo, request.sonataLock)) return;
+    if (prepared.constraints && !prepared.constraints.accepts(combo)) return;
     evaluated += 1;
     const { build } = prepared.scoreCombo(combo);
     if (build !== null) insertBounded(top, build, request.topN);
@@ -606,10 +628,14 @@ function seedFloor(
   const rankBySolo = (x: OwnedEcho, y: OwnedEcho): number =>
     (decomp.soloWithSet.get(y) ?? 0) - (decomp.soloWithSet.get(x) ?? 0) || index.get(x)! - index.get(y)!;
 
-  const picked = new Set<OwnedEcho>();
+  const picked = new Set(pool.filter((e) => prepared.constraints?.protectedIds.has(e.id)));
   for (const cost of new Set(pool.map((e) => e.cost))) {
     const ranked = pool.filter((e) => e.cost === cost).sort(rankBySolo);
     for (const echo of ranked.slice(0, SEED_PER_COST)) picked.add(echo);
+    if (prepared.requiredDef) {
+      const source = ranked.find((e) => e.echoDefId === prepared.requiredDef);
+      if (source) picked.add(source);
+    }
   }
   if (picked.size === pool.length) return -Infinity;
 
@@ -653,7 +679,7 @@ function seedFloor(
         }
         if (!movesAny) continue;
         // Pick up to SEED_SET_PER_COST echoes per cost, prioritising distinct defs first.
-        const setPicked = new Set<OwnedEcho>();
+        const setPicked = new Set(setEchoes.filter((e) => prepared.constraints?.protectedIds.has(e.id)));
         const pickedDefs = new Set<string>();
         for (const cost of new Set(setEchoes.map((e) => e.cost))) {
           const atCost = setEchoes.filter((e) => e.cost === cost).sort(rankBySolo);
@@ -882,16 +908,30 @@ function createPatternSearch(
   const boundSheet: StatSheet = { ...fixedSheet };
 
   // --- Cost groups and patterns. ---
-  const costs = [...new Set(pool.map((e) => e.cost))].sort((x, y) => y - x);
+  // Split each cost into disjoint groups. Pattern counts then enforce all
+  // mandatory copies and the change limit before walking a single branch.
+  // Free groups first keep the first-pair shards balanced even with pins.
+  const constraints = prepared.constraints;
+  const role = (e: OwnedEcho): number => constraints?.required.has(e.id) ? 2
+    : constraints?.current.has(e.id) ? 1 : 0;
+  const partitions = new Map<number, OwnedEcho[]>();
+  for (const e of pool) {
+    const key = role(e) * 10 - e.cost;
+    const group = partitions.get(key);
+    if (group) group.push(e);
+    else partitions.set(key, [e]);
+  }
+  const buckets = [...partitions.entries()].sort(([a], [b]) => a - b).map(([, list]) => list);
+  const costs = buckets.map((list) => list[0].cost);
   // Each cost group is ordered into clusters of like echoes (same main
   // stat), best cluster first and best echo first within it, so the N-th
   // score (the bound threshold) rises early and a run of neighbours has a
   // tight per-stat maximum (`chunkMax`) that can rule them out together.
   const bySolo = (x: OwnedEcho, y: OwnedEcho): number =>
     (decompose ? (solo.get(y) ?? 0) - (solo.get(x) ?? 0) : 0) || indexOf.get(x)! - indexOf.get(y)!;
-  const groups = costs.map((cost) => {
+  const groups = buckets.map((list) => {
     const clusters = new Map<string, OwnedEcho[]>();
-    for (const echo of pool.filter((e) => e.cost === cost).sort(bySolo)) {
+    for (const echo of list.sort(bySolo)) {
       const key = echo.mainStat.stat;
       const cluster = clusters.get(key);
       if (cluster) cluster.push(echo);
@@ -1006,8 +1046,28 @@ function createPatternSearch(
     clusterEnd.push(ends);
     clusterRest.push(rest);
   }
+  // The last possible source in each cost group also bounds each sorted suffix.
+  const required = prepared.requiredDef;
+  const isSource = (e: OwnedEcho) => e.echoDefId === required && (!constraints || constraints.canLead(e));
+  const lastSource = required ? groups.map((list) => list.findLastIndex(isSource)) : [];
+  const roles = groups.map((list) => role(list[0]));
+  const fixedCurrent = constraints ? [...constraints.required].filter((id) => constraints.current.has(id)).length : 0;
+  const allowedCounts = (counts: number[]): boolean => {
+    if (!constraints) return true;
+    let pinned = 0;
+    let retained = fixedCurrent;
+    for (let g = 0; g < counts.length; g++) {
+      if (roles[g] === 2) pinned += counts[g];
+      if (roles[g] === 1) retained += counts[g];
+    }
+    // A set-specific seed may be missing required IDs. It must never set
+    // the global score floor with a combination the full search rejects.
+    return pinned === constraints.required.size && retained >= constraints.minCurrent;
+  };
+  // Keep all cost-legal layouts in the progress total. sourceReachable covers
+  // impossible branches without scoring them, including entire layouts.
   const patterns = costPatterns(costs, request.costBudget).filter((counts) =>
-    counts.every((m, g) => m <= groups[g].length),
+    counts.every((m, g) => m <= groups[g].length) && allowedCounts(counts),
   );
   const leavesOf = (counts: number[]): number =>
     counts.reduce((product, m, g) => product * binomial(groups[g].length, m), 1);
@@ -1289,6 +1349,13 @@ function createPatternSearch(
     }
     return product;
   };
+  const sourceReachable = (depth: number, nextPos: number): boolean => {
+    for (let i = 0; i < depth; i += 1) if (isSource(chosen[i])) return true;
+    for (let g = 0; g < groupCount; g += 1) {
+      if (needFrom[depth][g] && lastSource[g] >= (g === slots[depth] ? nextPos : 0)) return true;
+    }
+    return false;
+  };
   const countAvailable = (depth: number, from: number): void => {
     if (setStats.length === 0) return;
     for (let m = 0; m < movedSets.length; m += 1) available[movedSets[m]] = 0;
@@ -1402,6 +1469,10 @@ function createPatternSearch(
 
   /** Synchronous hot recursion for depths 2..5 (every node is owned by this shard). */
   const descend = (depth: number, nextPos: number): void => {
+    if (required && !sourceReachable(depth, nextPos)) {
+      cover(leavesBelow(depth, nextPos));
+      return;
+    }
     if (depth === 5) {
       cover(1);
       leaf();
@@ -1474,6 +1545,9 @@ function createPatternSearch(
     }
   };
 
+  // Every shard loads every pattern. Only report a threshold if even the
+  // optimistic root bound falls short in each one. A bound isn't an attainable score.
+  let impossibleMins = useBounds && patterns.length ? minIndexed.filter(([i]) => dir[i] === 1) : [];
   const loadPattern = (idx: number): void => {
     const counts = patterns[idx];
     slots = counts.flatMap((m, g) => Array.from({ length: m }, () => g));
@@ -1490,6 +1564,10 @@ function createPatternSearch(
     p1 = -1;
     acc[0].set(fixed);
     chosenHasCarrier[0] = 0;
+    if (impossibleMins.length) {
+      const upper = boundAt(0, 0);
+      impossibleMins = impossibleMins.filter(([i, minimum]) => upper[i] + slack(upper[i]) < minimum);
+    }
   };
   if (patterns.length > 0) loadPattern(0);
 
@@ -1506,7 +1584,7 @@ function createPatternSearch(
         unit += 1;
         p0WasZero = pushAt(0, g0, p0);
         const nextPos1 = nextGroupStarts0 ? 0 : p0 + 1;
-        if (lockNeedNow() > 4 || (useBounds && unreachable(boundAt(1, nextPos1)))) {
+        if ((required && !sourceReachable(1, nextPos1)) || lockNeedNow() > 4 || (useBounds && unreachable(boundAt(1, nextPos1)))) {
           coverOwned(nextPos1);
           popAt(g0, p0, p0WasZero);
           p0 += 1;
@@ -1567,6 +1645,9 @@ function createPatternSearch(
     onProgress?.({ evaluated: covered, total });
     return {
       builds: board.entries.map((e) => e.build),
+      ...(impossibleMins.length && !board.entries.length ? {
+        unreachableMinimums: Object.fromEntries(impossibleMins.map(([i, value]) => [activeKeys[i], value])),
+      } : {}),
       evaluated: covered,
       scored,
       total,
@@ -1595,6 +1676,8 @@ export function mergeShardResults(data: SearchData, topN: number, results: Searc
     evaluated: results.reduce((sum, r) => sum + r.evaluated, 0),
     scored: results.reduce((sum, r) => sum + r.scored, 0),
     total: results[0]?.total ?? 0,
+    ...(results[0]?.unreachableMinimums && !board.entries.length && results.every((r) => r.unreachableMinimums)
+      ? { unreachableMinimums: results[0].unreachableMinimums } : {}),
     prunedEchoes: results[0]?.prunedEchoes ?? [],
   };
 }

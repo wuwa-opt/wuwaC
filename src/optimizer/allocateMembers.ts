@@ -1,3 +1,4 @@
+import { buffOnlyProblem } from '../domain/rotation.ts';
 import type { Build, CharacterData, RosterEntry, SonataSetData, WeaponData } from '../data/schema.ts';
 import { characterResonanceModes, type ResonanceMode } from '../domain/characterMods.ts';
 import { buildEnemyProfile, type EnemySettings } from '../domain/enemy.ts';
@@ -94,9 +95,14 @@ export function resolveMember(input: MemberInputs): ResolvedMember {
   if (weapon.weaponType !== character.weaponType) {
     return block(`${character.name} can't use ${weapon.name} (needs a ${character.weaponType}).`);
   }
+  if (build.objective.kind === 'rotation-dpr') {
+    const problem = buffOnlyProblem(character, build.objective.blocks);
+    if (problem) return block(problem);
+  }
   try {
     pruneInputs(character, build.objective);
-  } catch {
+  } catch (err) {
+    if (build.objective.kind === 'rotation-dpr' && err instanceof Error) return block(err.message);
     return block(`"${build.name}" no longer matches current game data (its skill is gone).`);
   }
   const enemySettings = build.enemy ?? input.enemy;

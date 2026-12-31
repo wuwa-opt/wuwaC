@@ -15,6 +15,8 @@ npm run test     # vitest (single run)
 npm run build    # tsc + production build (also emits the service worker)
 npm run preview  # serve dist/ at http://localhost:4173/wuwaC/
 npm run lint     # eslint
+npm run perf     # measure dist/ and run a short optimizer benchmark
+npm run test:e2e # run Chromium against dist/ with a temporary profile
 ```
 
 Game data is sourced from the encore.moe community API by a sync script
@@ -73,10 +75,33 @@ Backup format v2 includes custom rotations. Version 1 still imports.
 Merging a v1 backup preserves your rotations. Replacing all data with it
 clears them. Reminder preferences stay in this browser.
 
+## Checking a production build
+
+Run `npm run build` first. Both checks below use the resulting files in
+`dist/`. CI, Pages builds and changed game-data syncs run both checks.
+
+- Install the browser once with `npx playwright install --only-shell chromium`.
+  On Linux, add `--with-deps` if system libraries are missing. Run
+  `npm run test:e2e` with port 4173 free. Playwright starts and stops the
+  preview server. The tests use synthetic backups, a blank scanner image
+  and separate browser profiles. They cover offline reloads, OCR caching,
+  rotation persistence, worker searches, team allocation and share links.
+- Run `npm run perf` for a Markdown report in the terminal and the GitHub
+  Actions job summary. The gzip limits are 165 KiB for JS and CSS linked
+  from the HTML and 455 KiB for all JS and CSS in `dist/assets` excluding
+  the game snapshot. The snapshot must stay separate. Review the cause of
+  growth before changing limits in `scripts/bundleMetrics.ts`.
+- The short benchmark measures the median of three searches after a warmup
+  on fixed 18- and 120-Echo inventories. The 18-Echo cases also check the
+  top five results and legal combination count against brute force.
+  Inconsistent results fail the check. Timings are informational and vary
+  by machine. Use `npm run bench` for the full benchmark.
+
 ## Deploying
 
 Pushing to `main` runs `.github/workflows/deploy.yml` (lint → test → build →
-GitHub Pages). Other branches and PRs run `ci.yml` (same checks, no deploy).
+performance and browser checks → GitHub Pages). Other branches and PRs run
+`ci.yml` with the production checks and a dependency audit.
 
 - `base` in `vite.config.ts` must match the repo name (`/wuwaC/`). The
   canonical address is the one `CANONICAL_URL` constant in `src/site.ts`

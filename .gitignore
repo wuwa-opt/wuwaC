@@ -36,3 +36,7 @@ coverage/
 # Echo scanner: real game screenshots used for local OCR spikes/tests.
 # Never commit (game art); committed tests use OCR-text fixtures only.
 scan-fixtures/
+
+# Playwright traces and reports
+/test-results/
+/playwright-report/

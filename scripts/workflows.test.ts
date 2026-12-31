@@ -111,3 +111,16 @@ describe('origin move: two deploy modes, one repo of record', () => {
     expect(deploy.jobs.deploy.permissions).toEqual({ pages: 'write', 'id-token': 'write' });
   });
 });
+
+it.each([
+  ['ci.yml', 'check'], ['deploy.yml', 'build'], ['sync-gamedata.yml', 'sync'],
+])('%s checks built assets and the production browser workflows in the read-only job', (file, name) => {
+  const job = workflow(file).jobs[name];
+  const commands = job.steps.map((step) => step.run);
+  const build = commands.indexOf('npm run build');
+  expect(build).toBeGreaterThan(-1);
+  expect(commands.indexOf('npm run perf')).toBeGreaterThan(build);
+  const install = commands.findIndex((cmd) => cmd?.includes('playwright install'));
+  expect(install).toBeGreaterThan(build);
+  expect(commands.indexOf('npm run test:e2e')).toBeGreaterThan(install);
+});

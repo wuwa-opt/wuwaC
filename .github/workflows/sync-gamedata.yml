@@ -87,6 +87,18 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         run: npm run build
 
+      - name: Check production sizes and report optimizer performance
+        if: steps.diff.outputs.changed == 'true'
+        run: npm run perf
+
+      - name: Install Chromium for browser checks
+        if: steps.diff.outputs.changed == 'true'
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Test production app in Chromium
+        if: steps.diff.outputs.changed == 'true'
+        run: npm run test:e2e
+
       - name: Summarize the change
         if: steps.diff.outputs.changed == 'true'
         run: |

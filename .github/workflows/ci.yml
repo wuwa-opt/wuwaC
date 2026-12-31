@@ -40,3 +40,12 @@ jobs:
 
       - name: Build project
         run: npm run build
+
+      - name: Check production sizes and report optimizer performance
+        run: npm run perf
+
+      - name: Install Chromium for browser checks
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Test production app in Chromium
+        run: npm run test:e2e

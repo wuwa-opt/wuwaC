@@ -2,17 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { parseEchoSkillHits } from '../../data/echoSkills.ts';
 import { findCharacter, findEchoDef, findWeapon } from '../../data/index.ts';
-import {
-  getCachedPresetsForCharacter,
-  loadPresetsForCharacter,
-  presetToBlocks,
-  type RotationPreset,
-} from '../../data/rotationPresets.ts';
+import { useRotationPresets } from '../useRotationPresets.ts';
+import { RotationPresetPicker } from '../components/RotationPresetPicker.tsx';
 import type { Snapshot } from '../../data/schema.ts';
 import { isBuffOnlySkill } from '../../domain/characterMods.ts';
 import type { CritMode } from '../../domain/damage.ts';
 import { buildEnemyProfile } from '../../domain/enemy.ts';
-import { calculateRotation, isBlockStale, type BlockResult } from '../../domain/rotation.ts';
+import { calculateRotation, type BlockResult } from '../../domain/rotation.ts';
 import { resolveTeamBuffs } from '../../domain/teamBuffs.ts';
 import { useCalculatorStore } from '../../state/calculator.ts';
 import { useInventoryStore } from '../../state/inventory.ts';
@@ -85,7 +81,6 @@ export function CalculatorPage() {
       setEchoSlot: s.setEchoSlot,
       resetFromRoster: s.resetFromRoster,
       addBlock: s.addBlock,
-      addBlocks: s.addBlocks,
       removeBlock: s.removeBlock,
       moveBlock: s.moveBlock,
       setBlockForte: s.setBlockForte,
@@ -114,9 +109,6 @@ export function CalculatorPage() {
   const loadTeams = useTeamStore((s) => s.load);
   const [importTeamId, setImportTeamId] = useState('');
   const [teamWarnings, setTeamWarnings] = useState<string[]>([]);
-  const [presetId, setPresetId] = useState('');
-  const [presetMessages, setPresetMessages] = useState<string[]>([]);
-  const [loadedPresets, setLoadedPresets] = useState<{ characterId: string; presets: RotationPreset[] } | null>(null);
 
   useEffect(() => {
     if (!rosterLoaded) void loadRoster();
@@ -150,40 +142,7 @@ export function CalculatorPage() {
   };
 
   const character = findCharacter(snapshot, calc.characterId);
-  const cachedPresets = character ? getCachedPresetsForCharacter(character.id) : undefined;
-  useEffect(() => {
-    const id = character?.id;
-    if (!id || cachedPresets !== undefined) return;
-    let active = true;
-    void loadPresetsForCharacter(id).then((presets) => {
-      if (active) setLoadedPresets({ characterId: id, presets });
-    });
-    return () => {
-      active = false;
-    };
-  }, [character?.id, cachedPresets]);
-  const charPresets =
-    character === undefined
-      ? []
-      : (cachedPresets ?? (loadedPresets?.characterId === character.id ? loadedPresets.presets : []));
-  const pickedPreset = charPresets.find((p) => p.id === presetId) ?? null;
-
-  const handleLoadPreset = (): void => {
-    if (!character || !pickedPreset) return;
-    const messages: string[] = [];
-    const validSpecs = [];
-    for (const spec of presetToBlocks(pickedPreset)) {
-      // Snapshot drift must skip loudly: a stale block would throw in scoring.
-      if (isBlockStale(character, { ...spec, id: 'preset-load-check' })) {
-        messages.push(`skipped stale step ${JSON.stringify(spec.motionName || spec.skillId)}`);
-        continue;
-      }
-      validSpecs.push(spec);
-    }
-    if (validSpecs.length > 0) calc.addBlocks(validSpecs);
-    messages.unshift(`Loaded ${validSpecs.length} blocks from ${pickedPreset.label} (${pickedPreset.sourceName}).`);
-    setPresetMessages(messages);
-  };
+  const presets = useRotationPresets(character);
   const weapon = findWeapon(snapshot, calc.weaponId);
   const scorable = useMemo(
     () => character?.skills.filter((s) => s.motionValues.length > 0) ?? [],
@@ -672,57 +631,7 @@ export function CalculatorPage() {
             </p>
           )}
           <MyRotations key={character.id} character={character} />
-          {charPresets.length > 0 && (
-            <div className="mt-3 px-card bg-panel p-4">
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="min-w-48 flex-1">
-                  <label htmlFor="calc-preset" className={labelClass}>
-                    Load a rotation preset
-                  </label>
-                  <select
-                    id="calc-preset"
-                    value={pickedPreset?.id ?? ''}
-                    onChange={(e) => {
-                      setPresetId(e.target.value);
-                      setPresetMessages([]);
-                    }}
-                    className={`${selectClass} mt-0.5`}
-                  >
-                    <option value="">Pick a preset…</option>
-                    {charPresets.map((p) => (
-                      <option key={p.id} value={p.id}>{p.label} ({p.sourceName})</option>
-                    ))}
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleLoadPreset}
-                  disabled={!pickedPreset}
-                  title="Appends the preset steps as blocks (existing blocks are kept)"
-                  className={btnOutline}
-                >
-                  Load preset
-                </button>
-              </div>
-              {pickedPreset && (
-                <p className="mt-2 text-xs text-fog">
-                  Source:{' '}
-                  <a
-                    href={pickedPreset.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-glacio hover:underline"
-                  >
-                    {pickedPreset.sourceName} guide
-                  </a>
-                  {pickedPreset.notes ? ` — ${pickedPreset.notes}` : ''}
-                </p>
-              )}
-              {presetMessages.length > 0 && (
-                <p className="mt-1 text-xs text-amber">{presetMessages.join(' ')}</p>
-              )}
-            </div>
-          )}
+          <RotationPresetPicker {...presets} />
           <div className="mt-2">
             <RotationTimeline
               character={character}

@@ -10,7 +10,9 @@
     "test": "vitest run",
     "sync": "tsx scripts/sync-gamedata.ts",
     "bench": "tsx scripts/bench-optimizer.ts",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "playwright test",
+    "perf": "node --import tsx scripts/bench-optimizer.ts --report"
   },
   "dependencies": {
     "@fontsource/nunito": "^5.3.0",
@@ -24,6 +26,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
     "@tailwindcss/vite": "^4",
     "@tesseract.js-data/eng": "1.0.0",
     "@testing-library/jest-dom": "^7.0.1",

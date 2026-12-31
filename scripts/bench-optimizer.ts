@@ -28,9 +28,10 @@
  *      OBJECTIVE=rotation npm run bench                (synthetic/realistic: Jiyan's 11-block Prydwen
  *                                                       rotation, rotation-dpr, instead of one Liberation hit)
  */
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { limits, measureBuild } from './bundleMetrics.ts';
 import { MAIN_STAT_RANGES, SECONDARY_MAIN_STAT_MAX, SUB_STAT_TIERS } from '../src/data/echoStats.ts';
 import { MAIN_STAT_POOLS, SUBSTAT_POOL } from '../src/data/placeholders.ts';
 import { snapshotSchema, type Snapshot } from '../src/data/schema.ts';
@@ -205,7 +206,7 @@ function seedCase(snapshot: Snapshot, n: number): { data: SearchData; request: O
   };
 }
 
-function benchCase(snapshot: Snapshot, kind: InventoryKind, n: number): { data: SearchData; request: OptimizeRequest } {
+function benchCase(snapshot: Snapshot, kind: InventoryKind, n: number, rotation = process.env.OBJECTIVE === 'rotation'): { data: SearchData; request: OptimizeRequest } {
   if (kind === 'seed') return seedCase(snapshot, n);
   const character = snapshot.characters.find((c) => c.id === 'jiyan')!;
   const weapon = snapshot.weapons.find((w) => w.id === 'verdant-summit')!;
@@ -232,7 +233,7 @@ function benchCase(snapshot: Snapshot, kind: InventoryKind, n: number): { data: 
       costBudget: 12,
       sonataLock: { mode: 'none' },
       objective:
-        process.env.OBJECTIVE === 'rotation'
+        rotation
           ? {
               kind: 'rotation-dpr',
               blocks: presetToBlocks(JIYAN_ROTATION_PRESETS[0]),
@@ -289,9 +290,59 @@ async function runSharded(kind: InventoryKind, n: number, count: number): Promis
   );
 }
 
+/** Short, repeatable CI sample. Runner timing never determines pass/fail. */
+function report(snapshot: Snapshot): void {
+  const bundle = measureBuild();
+  const kib = (bytes: number) => (bytes / 1024).toFixed(1);
+  const lines = [
+    '## Production assets (gzip)',
+    '',
+    '| Group | KiB | Limit (KiB) |',
+    '| --- | ---: | ---: |',
+    `| HTML-linked JS and CSS | ${kib(bundle.shell)} | ${kib(limits.shell)} |`,
+    `| All JS and CSS in assets, excluding game data | ${kib(bundle.code)} | ${kib(limits.code)} |`,
+    `| Game snapshot | ${kib(bundle.snapshot)} | — |`,
+    '',
+    '## Optimizer (one thread, top 5)',
+    '',
+    '| Inventory | Echoes | Legal combos | Fully scored | Median of 3 (ms) | Oracle |',
+    '| --- | ---: | ---: | ---: | ---: | --- |',
+  ];
+  const failures = bundle.exceeded.map((group) => group + ' exceeds gzip budget');
+  for (const kind of ['realistic', 'seed'] as const) {
+    for (const n of [18, 120]) {
+      const { data, request } = benchCase(snapshot, kind, n, true);
+      const warmup = searchExhaustive(data, request);
+      const samples = Array.from({ length: 3 }, () => {
+        const start = performance.now();
+        const result = searchExhaustive(data, request);
+        const elapsed = performance.now() - start;
+        if (!sameBuilds(result, warmup) || result.evaluated !== warmup.evaluated || result.scored !== warmup.scored) {
+          throw new Error(`Inconsistent ${kind} search at n=${n}`);
+        }
+        return elapsed;
+      });
+      let oracle = '—';
+      if (n === 18) {
+        const reference = searchReference(data, request);
+        const matches = sameBuilds(warmup, reference) && warmup.evaluated === reference.evaluated;
+        oracle = matches ? 'match' : 'mismatch';
+        if (!matches) failures.push(kind + ' disagrees with brute force');
+      }
+      const median = samples.sort((a, b) => a - b)[1].toFixed(1);
+      lines.push(`| ${kind} | ${n} | ${warmup.evaluated} | ${warmup.scored} | ${median} | ${oracle} |`);
+    }
+  }
+  const summary = [...lines, '', ...failures.map((reason) => '- ' + reason), ''].join('\n');
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+  if (failures.length) process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   const t0 = performance.now();
   const snapshot = loadSnapshot();
+  if (process.argv.includes('--report')) return report(snapshot);
   const parseMs = performance.now() - t0;
   const sizes = process.argv.slice(2).map(Number).filter((n) => Number.isInteger(n) && n >= 5);
   const referenceMax = Number(process.env.REFERENCE_MAX ?? 50);

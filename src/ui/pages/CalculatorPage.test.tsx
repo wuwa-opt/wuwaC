@@ -104,6 +104,24 @@ describe('CalculatorPage', () => {
     expect(screen.getByLabelText(/enemy kind/i)).toBeInTheDocument();
   });
 
+  it('loads a preset lazily and appends its steps after existing blocks', async () => {
+    setupScorable();
+    const [first] = useCalculatorStore.getState().blocks;
+    render(<CalculatorPage />);
+
+    const picker = await screen.findByLabelText('Load a rotation preset');
+    const load = screen.getByRole('button', { name: 'Load preset' });
+    expect(load).toBeDisabled();
+    fireEvent.change(picker, { target: { value: 'jiyan-prydwen-burst-combo' } });
+    expect(screen.getByRole('link', { name: 'Prydwen guide' })).toBeInTheDocument();
+    fireEvent.click(load);
+
+    const blocks = useCalculatorStore.getState().blocks;
+    expect(blocks[0]).toEqual(first);
+    expect(blocks.length).toBeGreaterThan(1);
+    expect(screen.getByText(`Loaded ${blocks.length - 1} blocks from BURST COMBO (Prydwen).`)).toBeInTheDocument();
+  });
+
   it('prefills level and skill inputs from a roster entry', async () => {
     useRosterStore.setState({ entries: [entry], loaded: true });
     const user = userEvent.setup();

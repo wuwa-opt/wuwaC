@@ -1,4 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useRotationSearch } from '../useRotationSearch.ts';
+import { RotationBuildList } from './RotationBuildList.tsx';
 import type {
   CharacterData,
   OwnedEcho,
@@ -12,25 +14,16 @@ import type { ResonanceMode } from '../../domain/characterMods.ts';
 import type { CritMode, EnemyProfile } from '../../domain/damage.ts';
 import type { EnemySettings } from '../../domain/enemy.ts';
 import { buffOnlyProblem, requiredEchoDef } from '../../domain/rotation.ts';
-import { constraintProblem, orderedEchoIds, type EchoConstraints } from '../../optimizer/echoConstraints.ts';
+import { constraintProblem, type EchoConstraints } from '../../optimizer/echoConstraints.ts';
 import { formatMinStats } from '../format.ts';
 import { EchoPins, type PinSettings } from './EchoPins.tsx';
-import { runOptimization, type OptimizationHandle } from '../../optimizer/worker.ts';
-import { selectCandidates, type OptimizeRequest, type SearchData, type SearchResult, type SonataLock } from '../../optimizer/search.ts';
+import { selectCandidates, type OptimizeRequest, type SearchData, type SonataLock } from '../../optimizer/search.ts';
 import { useCalculatorStore } from '../../state/calculator.ts';
-import { useLibraryStore } from '../../state/library.ts';
 import { MIN_STAT_FIELDS, parseMinStatTexts } from '../minStatFields.ts';
 import { btnOutline, btnPrimary, labelClass, selectClass } from './classes.ts';
 import { Collapsible } from './Collapsible.tsx';
 import { RunClock } from './feedback.tsx';
-import { useScreenWakeLock } from '../wakeLock.ts';
 import { Alert, Window } from './ui.tsx';
-
-type Status =
-  | { kind: 'idle' }
-  | { kind: 'running'; evaluated: number; total: number }
-  | { kind: 'done' }
-  | { kind: 'error'; message: string };
 
 interface RotationOptimizerProps {
   currentEchoIds?: readonly (string | null)[];
@@ -100,9 +93,8 @@ function RunStatus({ evaluated, total }: { evaluated: number; total: number }) {
 export function RotationOptimizer(props: RotationOptimizerProps) {
   const {
     character, weapon, roster, echoes, sonataSets, enemy, enemySettings,
-    blocks, buffs, globalBuffIds, crit, resonanceMode, currentDpr, rotationTime, onApply,
+    blocks, buffs, globalBuffIds, crit, resonanceMode, currentDpr, rotationTime,
   } = props;
-  const saveBuild = useLibraryStore((s) => s.saveBuild);
 
   const [topN, setTopN] = useState('5');
   const [lockMode, setLockMode] = useState<'none' | 'five' | 'twoPlusTwo'>('none');
@@ -139,20 +131,7 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
   // Kept in the Calculator store so "Optimize with my Echoes" can prefill them.
   const minTexts = useCalculatorStore((s) => s.minStatTexts);
   const setMinTexts = useCalculatorStore((s) => s.setMinStatTexts);
-  const [status, setStatus] = useState<Status>({ kind: 'idle' });
-  // A search can run for minutes on a phone; a sleeping screen hides the
-  // page and the browser may throttle or stop its workers.
-  useScreenWakeLock(status.kind === 'running');
-  const [result, setResult] = useState<SearchResult | null>(null);
-  const [lastRun, setLastRun] = useState<{ data: SearchData; request: OptimizeRequest; enemy: EnemySettings } | null>(null);
-  const [savingKey, setSavingKey] = useState<string | null>(null);
-  const [saveName, setSaveName] = useState('');
 
-  const runRef = useRef<OptimizationHandle | null>(null);
-  const runCounter = useRef(0);
-  const [runKey, setRunKey] = useState<string | null>(null);
-
-  const echoLabels = useMemo(() => new Map(echoes.map((e) => [e.id, e.label ?? e.echoDefId])), [echoes]);
   const parsedMinLevel = Number(minLevel.trim());
   const minLevelValid = Number.isInteger(parsedMinLevel) && parsedMinLevel >= 0 && parsedMinLevel <= 25;
   const effectiveMinLevel = minLevelValid ? parsedMinLevel : 0;
@@ -185,19 +164,7 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
     blocks, buffs, globalBuffIds, crit, rotationTime,
     topN, lockMode, lockSetA, lockSetB, minLevel, excludeEquipped, minTexts, constraints,
   ]);
-  useLayoutEffect(() => () => {
-    runCounter.current += 1;
-    runRef.current?.cancel();
-    runRef.current = null;
-  }, [inputKey]);
-  // Discard before rendering any comparisons or actions, even if the edit is later undone.
-  if (runKey !== null && runKey !== inputKey) {
-    setRunKey(null);
-    setLastRun(null);
-    setResult(null);
-    setSavingKey(null);
-    setStatus({ kind: 'error', message: 'Search inputs changed. Run Find best builds again.' });
-  }
+  const { status, start, handleCancel, reportError } = useRotationSearch(inputKey);
 
   const activeMins = MIN_STAT_FIELDS.filter(({ stat }) => (minTexts[stat]?.trim() ?? '') !== '').length;
   const tooFew = echoes.length < 5;
@@ -224,24 +191,24 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
   const handleRun = (): void => {
     const parsedTopN = Number(topN.trim());
     if (!Number.isInteger(parsedTopN) || parsedTopN < 1 || parsedTopN > 50) {
-      setStatus({ kind: 'error', message: 'Top N must be a whole number from 1 to 50.' });
+      reportError('Top N must be a whole number from 1 to 50.');
       return;
     }
     if (!minLevelValid) {
-      setStatus({ kind: 'error', message: 'Minimum level must be a whole number from 0 to 25.' });
+      reportError('Minimum level must be a whole number from 0 to 25.');
       return;
     }
     if (lockMode === 'five' && lockSetA === '') {
-      setStatus({ kind: 'error', message: 'Pick a Sonata set for the 5-piece lock.' });
+      reportError('Pick a Sonata set for the 5-piece lock.');
       return;
     }
     if (lockMode === 'twoPlusTwo' && (lockSetA === '' || lockSetB === '' || lockSetA === lockSetB)) {
-      setStatus({ kind: 'error', message: 'Pick two different Sonata sets for the 2+2 lock.' });
+      reportError('Pick two different Sonata sets for the 2+2 lock.');
       return;
     }
     const parsedMins = parseMinStatTexts(minTexts);
     if (!parsedMins.ok) {
-      setStatus({ kind: 'error', message: parsedMins.message });
+      reportError(parsedMins.message);
       return;
     }
     const { minStats } = parsedMins;
@@ -254,77 +221,7 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
       ...(minStats === undefined ? {} : { minStats }),
       topN: parsedTopN,
     };
-    const usedEnemy = { ...enemySettings };
-    runRef.current?.cancel();
-    const runId = (runCounter.current += 1);
-    const handle = runOptimization(data, request);
-    runRef.current = handle;
-    setRunKey(inputKey);
-    setSavingKey(null);
-    setResult(null);
-    setStatus({ kind: 'running', evaluated: 0, total: 0 });
-    handle.onProgress((evaluated, total) => {
-      if (runCounter.current === runId) setStatus({ kind: 'running', evaluated, total });
-    });
-    void handle.promise.then(
-      (searchResult) => {
-        if (runCounter.current !== runId) return;
-        runRef.current = null;
-        setResult(searchResult);
-        setLastRun({ data, request, enemy: usedEnemy });
-        setStatus({ kind: 'done' });
-      },
-      (err: unknown) => {
-        if (runCounter.current !== runId) return;
-        runRef.current = null;
-        setRunKey(null);
-        setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-      },
-    );
-  };
-
-  /**
-   * `handle.cancel()` never settles its promise, so bumping `runCounter` is
-   * what makes the run's late progress/result/error callbacks no-ops.
-   */
-  const handleCancel = (): void => {
-    runRef.current?.cancel();
-    runRef.current = null;
-    runCounter.current += 1;
-    setRunKey(null);
-    setStatus({ kind: 'idle' });
-  };
-
-  const slotOrder = (ids: string[], main: string | undefined) =>
-    orderedEchoIds(ids, main, lastRun?.request.echoConstraints?.pinnedSlots, props.currentEchoIds);
-
-  const handleSave = async (echoIds: string[], mainEchoId: string | undefined): Promise<void> => {
-    if (!lastRun || saveName.trim() === '') return;
-    const key = echoIds.join('+');
-    // The context this run actually used (Roster prefill, manual input or a
-    // shared-build draft), so share links stay faithful to the saved build.
-    const { forteUnlockedIds, weaponAscension, ...used } = lastRun.data.roster;
-    await saveBuild({
-      name: saveName.trim(),
-      characterId: lastRun.data.character.id,
-      weaponId: lastRun.data.weapon.id,
-      echoIds: slotOrder(echoIds, mainEchoId),
-      objectiveId: 'Rotation DPR',
-      objective: lastRun.request.objective,
-      score: result?.builds.find((b) => b.echoIds.join('+') === key)?.score,
-      context: {
-        ...used,
-        forteLevels: { ...used.forteLevels },
-        ...(forteUnlockedIds === undefined ? {} : { forteUnlockedIds: [...forteUnlockedIds] }),
-        ...(weaponAscension === undefined ? {} : { weaponAscension }),
-      },
-      // The run's enemy and mode, so team allocation re-runs it as scored here.
-      enemy: { ...lastRun.enemy },
-      ...(lastRun.request.minStats === undefined ? {} : { minStats: { ...lastRun.request.minStats } }),
-      ...(lastRun.data.resonanceMode === undefined ? {} : { resonanceMode: lastRun.data.resonanceMode }),
-    });
-    setSavingKey(null);
-    setSaveName('');
+    start(data, request, enemySettings);
   };
 
   return (
@@ -455,109 +352,33 @@ export function RotationOptimizer(props: RotationOptimizerProps) {
           {status.message}
         </Alert>
       )}
-      {status.kind === 'done' && result && (
+      {status.kind === 'done' && (
         <div className="mt-3">
-          {result.builds.length === 0 ? (
+          {status.run.result.builds.length === 0 ? (
             <div className="space-y-1 text-xs text-fog">
               <p>No valid builds met all search conditions.</p>
-              {result.unreachableMinimums ? (
-                <p>No layout in this pool can reach {formatMinStats(result.unreachableMinimums)}. Lower these minimums or allow more Echoes.</p>
-              ) : lastRun?.request.minStats && <p>Try lowering or clearing the minimums for {formatMinStats(lastRun.request.minStats)}.</p>}
+              {status.run.result.unreachableMinimums ? (
+                <p>No layout in this pool can reach {formatMinStats(status.run.result.unreachableMinimums)}. Lower these minimums or allow more Echoes.</p>
+              ) : status.run.request.minStats && <p>Try lowering or clearing the minimums for {formatMinStats(status.run.request.minStats)}.</p>}
               {count > 0 && <p>Release a pinned slot, undo exclusions or allow more Echo changes.</p>}
               {lockMode !== 'none' && <p>Try removing the Sonata lock. Duplicate Echo definitions count only once per set.</p>}
               {(excludeEquipped || effectiveMinLevel > 0) && <p>Try relaxing the level or equipment filters.</p>}
               <p>Check that five eligible Echoes fit within 12 cost.</p>
             </div>
           ) : (
-            <ol className="space-y-2">
-              {result.builds.map((build, i) => {
-                const key = build.echoIds.join('+');
-                const saving = savingKey === key;
-                const uplift = currentDpr !== null && currentDpr > 0
-                  ? ((build.score - currentDpr) / currentDpr) * 100
-                  : null;
-                const labels = slotOrder(build.echoIds, build.mainEchoId).map((id, slot) => {
-                  const label = echoLabels.get(id) ?? id;
-                  return slot === 0 ? `${label} (main)` : label;
-                });
-                return (
-                  <li key={key} className="border-2 border-line bg-canvas px-4 py-3">
-                    <p className="text-xs text-fog tnum">
-                      Rank #{i + 1}
-                      {uplift !== null && (
-                        <span className={`ml-2 ${uplift >= 0 ? 'text-tide' : 'text-ember'}`}>
-                          ({uplift >= 0 ? '+' : ''}{uplift.toFixed(1)}% vs current)
-                        </span>
-                      )}
-                    </p>
-                    <p className="mt-0.5 font-display text-2xl leading-none font-semibold text-ink tnum">
-                      {Math.round(build.score).toLocaleString()} DPR{' '}
-                      <span className="text-base font-medium text-fog">
-                        · {Math.round(build.score / rotationTime).toLocaleString()} DPS
-                      </span>
-                    </p>
-                    <p className="mt-1 text-xs text-fog">
-                      {labels.join(' · ')}
-                    </p>
-                    {build.warnings.length > 0 && (
-                      <p className="mt-0.5 text-xs text-amber">
-                        {build.warnings.length} unmodeled effect{build.warnings.length === 1 ? '' : 's'}
-                      </p>
-                    )}
-                    {build.appliedAssumptions.length > 0 && (
-                      <p className="mt-0.5 text-xs text-fog" title={build.appliedAssumptions.join('\n')}>
-                        Assumes: {build.appliedAssumptions.join('; ')}
-                      </p>
-                    )}
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onApply(slotOrder(build.echoIds, build.mainEchoId))}
-                        className={`${btnOutline} px-2.5 py-1 text-xs`}
-                      >
-                        Apply to loadout
-                      </button>
-                      {saving ? (
-                        <>
-                          <input
-                            aria-label="Build name"
-                            type="text"
-                            value={saveName}
-                            onChange={(e) => setSaveName(e.target.value)}
-                            placeholder="Build name"
-                            className={`${selectClass} !w-40 !py-1 text-xs`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleSave(build.echoIds, build.mainEchoId)}
-                            disabled={saveName.trim() === ''}
-                            className={`${btnPrimary} px-2.5 py-1 text-xs`}
-                          >
-                            Confirm save
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSavingKey(key);
-                            setSaveName('');
-                          }}
-                          className={`${btnOutline} px-2.5 py-1 text-xs`}
-                        >
-                          Save
-                        </button>
-                      )}
-                    </div>
-                    {props.renderComparison?.(slotOrder(build.echoIds, build.mainEchoId))}
-                  </li>
-                );
-              })}
-            </ol>
+            <RotationBuildList
+              lastRun={status.run}
+              echoes={echoes}
+              currentEchoIds={props.currentEchoIds}
+              renderComparison={props.renderComparison}
+              currentDpr={currentDpr}
+              rotationTime={rotationTime}
+              onApply={props.onApply}
+            />
           )}
           <p className="mt-3 text-xs text-fog tnum">
-            Checked {result.evaluated.toLocaleString()} combos ({result.scored.toLocaleString()} scored in full)
-            {result.prunedEchoes.length > 0 && `, pruned ${result.prunedEchoes.length} dominated echoes`}.
+            Checked {status.run.result.evaluated.toLocaleString()} combos ({status.run.result.scored.toLocaleString()} scored in full)
+            {status.run.result.prunedEchoes.length > 0 && `, pruned ${status.run.result.prunedEchoes.length} dominated echoes`}.
           </p>
         </div>
       )}

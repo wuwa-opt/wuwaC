@@ -30,6 +30,8 @@ npm run test       # vitest
 npm run build       # production build (+ service worker, manifest)
 npm run preview    # serve dist/ at http://localhost:4173/wuwaC/
 npm run lint       # eslint
+npm run perf       # after build, check gzip budgets and report short optimizer benchmarks
+npm run test:e2e   # after build, Playwright Chromium on port 4173 (npx playwright install --only-shell chromium)
 npm run sync       # encore.moe -> src/data/generated/ (CLI; CI runs it weekly via sync-gamedata.yml — avoid ad-hoc full syncs, ~370 requests)
 npm run bench      # optimizer benchmark vs the brute-force oracle (manual; synthetic + realistic inventories, n = 12..300; WORKERS=k, INVENTORY=, REFERENCE_MAX=; OBJECTIVE=rotation = Jiyan's 11-block rotation)
 npx tsx scripts/gamedata-summary.ts <before.json> <after.json>   # Markdown change summary used in sync PRs
@@ -102,7 +104,9 @@ Never hand-copy the host into HTML or components.
   policy is `no-referrer`. Fonts are self-hosted (`@fontsource` woff2 via
   `@font-face` in `index.css`, latin subset, precached); never load Google
   Fonts or another font CDN.
-- **CI.** Every action is pinned to a full commit SHA (Dependabot updates
+- **CI.** After building, CI, deploy and changed game-data syncs run
+  `npm run perf` and `npm run test:e2e`. See README for the thresholds
+  and browser setup. Every action is pinned to a full commit SHA (Dependabot updates
   them). `pages: write`/`id-token: write` live on the deploy job only, never
   on a job that runs `npm ci`. CI also runs
   `npm audit --omit=dev --audit-level=high`.
@@ -116,7 +120,9 @@ Never hand-copy the host into HTML or components.
 - User data lives only in visitors' browsers. `state/backup.ts` is the
   whole-DB export/restore (versioned `wuwa-optimizer-backup` JSON, zod-validated);
   `state/persistence.ts` requests non-evictable storage. A new user table
-  must be added to the backup format (bump `BACKUP_VERSION`, keep reading v1).
+  must be added to the backup format (bump `BACKUP_VERSION`, keep reading
+  previous versions). Dexie v2 and backup v2 add saved rotations. Version
+  1 backups still import with an empty rotations table.
 - **Storage is per origin.** The app lives on its own origin
   (`wuwa-opt.github.io`), so other Pages repos can't read or poison its
   IndexedDB / Cache Storage. Keep IndexedDB/localStorage names prefixed
@@ -327,13 +333,13 @@ interface Build {
 //   (EnemySettings {kind, level, baseRES}, domain/enemy.ts; the zod shape
 //   repeats it and domain/enemy.test.ts keeps the two assignable) and the
 //   Resonance Mode the run used. Every
-//   save-from-a-run path writes them (RotationOptimizer saveBuild,
+//   save-from-a-run path writes them (RotationBuildList saveBuild,
 //   allocation saveBuilds). resonanceMode is a plain string that consumers
 //   check against characterResonanceModes(id); an unknown one counts as
 //   unset. v3 share links carry them; only a mode the character has counts.
 // Build.minStats: the sheet minimums the run used (OptimizeRequest.minStats,
 //   as sheet fractions: 0.7 = 70% Crit Rate). Energy Regen is the sheet's
-//   bonus, since no base is seeded. RotationOptimizer saveBuild writes it,
+//   bonus, since no base is seeded. RotationBuildList saveBuild writes it,
 //   allocation drafts copy it, and allocation and the unused-Echo finder
 //   read it, only via optimizer/minStats.ts (effectiveMinStats: positive
 //   finite entries, else absent). v3 share links carry it (1-8 positive
